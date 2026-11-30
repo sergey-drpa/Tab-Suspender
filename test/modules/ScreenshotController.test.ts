@@ -25,7 +25,8 @@ const mockDatabase = {
 
 // Mock tabManager
 (global as any).tabManager = {
-  findReplacedTabId: jest.fn((id) => id)
+  findReplacedTabId: jest.fn((id) => id),
+  findReplacedTabById: jest.fn()
 };
 
 // Mock settings
@@ -43,6 +44,8 @@ describe('ScreenshotController Tests', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     jest.resetModules();
+
+    (global as any).tabManager.findReplacedTabById.mockReset();
 
     // Clear cache
     (global as any).getScreenCache = null;
@@ -159,6 +162,45 @@ describe('ScreenshotController Tests', () => {
   });
 
   describe('getScreen', () => {
+    it.each([
+      [2, 2, 1],      // 200% page zoom, standard display
+      [3, 1.5, 2],    // 150% page zoom, Retina display
+      [0.8, 0.8, 1],  // zoomed out
+    ])('restores a capture with DPR %s and page zoom %s as display DPR %s without live tab state', async (dpr, zoom, displayDpr) => {
+      const screen = 'data:image/jpeg;base64,dGVzdA==';
+      let row: any;
+      mockDatabase.putV2.mockImplementation(async ([{ IDB }]) => { row = IDB.data; });
+      await ScreenshotController.addScreen(17, screen, dpr, undefined, zoom);
+
+      // A restarted browser requests the screenshot by the original tab/session ID.
+      // The screenshot row survived; the capturing TabInfo did not.
+      (global as any).TSSessionId = 654321;
+      try {
+        mockDatabase.queryIndex.mockImplementation(({ params }, cb) => {
+          expect(params).toEqual([row.id, row.sessionId]);
+          cb(row);
+        });
+        const receive = jest.fn();
+        await ScreenshotController.getScreen(17, 123456, receive);
+        expect(receive).toHaveBeenCalledWith(screen, displayDpr);
+      } finally {
+        (global as any).TSSessionId = 123456;
+      }
+    });
+
+    it('uses the old tab zoom only for legacy screenshots without captured zoom', async () => {
+      const lookup = (global as any).tabManager.findReplacedTabById;
+      lookup.mockReturnValue({ zoomFactor: 2 });
+      const receive = jest.fn();
+      mockDatabase.queryIndex.mockImplementation((_config, cb) => cb({ screen: 'old', pixRat: 3 }));
+      await ScreenshotController.getScreen(1, 123456, receive);
+      expect(receive).toHaveBeenCalledWith('old', 1.5);
+
+      mockDatabase.queryIndex.mockImplementation((_config, cb) => cb({ screen: 'new', pixRat: 3, zoomFactor: 1 }));
+      await ScreenshotController.getScreen(1, 123456, receive);
+      expect(receive).toHaveBeenCalledWith('new', 3);
+    });
+
     it('should retrieve screen from database', async () => {
       const tabId = 1;
       const sessionId = 123456;

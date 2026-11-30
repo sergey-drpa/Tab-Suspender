@@ -83,8 +83,9 @@ describe('TabCapture Race Condition Tests', () => {
     });
 
     // Mock chrome.tabs.getZoom
-    mockChrome.tabs.getZoom = jest.fn((tabId, callback) => {
-      process.nextTick(() => callback(1));
+    mockChrome.tabs.getZoom = jest.fn((_tabId, callback?) => {
+      if (callback) process.nextTick(() => callback(1));
+      else return Promise.resolve(1);
     });
 
     // Mock chrome.scripting.executeScript
@@ -118,6 +119,28 @@ describe('TabCapture Race Condition Tests', () => {
       await tabCapture.captureTab(mockTab);
 
       expect(mockScreenshotController.addScreen).toHaveBeenCalled();
+    });
+
+    it('stores the zoom with the captured device pixel ratio before parking', async () => {
+      let finishZoom!: (zoom: number) => void;
+      let started!: () => void;
+      const requested = new Promise<void>(resolve => { started = resolve; });
+      const delayed = new Promise<number>(resolve => { finishZoom = resolve; });
+      mockChrome.tabs.getZoom.mockImplementation((_tabId, callback?) => {
+        started();
+        return callback ? delayed.then(callback) : delayed;
+      });
+
+      const capture = tabCapture.captureTab(currentActiveTab);
+      await requested;
+      const earlyWrites = mockScreenshotController.addScreen.mock.calls.length;
+      finishZoom(1.5);
+      await capture;
+
+      expect(earlyWrites).toBe(0);
+      expect(mockScreenshotController.addScreen).toHaveBeenCalledWith(
+        currentActiveTab.id, expect.stringMatching(/^data:image/), 2, undefined, 1.5
+      );
     });
 
     it('should await addScreen completion before resolving', async () => {

@@ -125,14 +125,6 @@ class TabCapture {
 											return;
 										}
 
-										try {
-											chrome.tabs.getZoom(tab.id, function(zoomFactor) {
-												tabInfo.zoomFactor = zoomFactor;
-											});
-										} catch (e) {
-											console.warn("Error while fetching tab Zoom:", e);
-										}
-
 										if (TabManager.canTabBeScripted(tab)) {
 											chrome.scripting.executeScript({
 												target: { tabId: tab.id },
@@ -148,7 +140,14 @@ class TabCapture {
 													else
 														TabCapture.lastWindowDevicePixelRatio[tab.windowId] = devicePixelRatio = returnedDevicePixelRatio;
 
-													await ScreenshotController.addScreen(tab.id, screen, devicePixelRatio);
+													// Chrome includes page zoom in window.devicePixelRatio.
+													// Keep the two measurements in the same screenshot record.
+													const zoom = await chrome.tabs.getZoom(tab.id).catch(error => {
+														console.warn("Error while fetching tab Zoom:", error);
+														return undefined;
+													});
+													if (zoom != null) tabInfo.zoomFactor = zoom;
+													await ScreenshotController.addScreen(tab.id, screen, devicePixelRatio, undefined, zoom);
 													tabManager.setLastCaptureUrl(tab);
 
 													if (debug)
