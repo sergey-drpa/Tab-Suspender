@@ -123,12 +123,16 @@ class ScreenshotController {
 
 				if (debugScreenCache)
 					console.log('getScreen result: ', Date.now());
-				callback(fields['screen'], fields['pixRat'] || 1);
+				// Return the display pixel ratio, without page zoom. The prefetched
+				// screen caches this same value, so both read paths use the same scale.
+				// Older records only have the live TabInfo as a best-effort fallback.
+				const zoom = fields.zoomFactor ?? tabManager.findReplacedTabById(Number(id))?.zoomFactor;
+				callback(fields.screen, (fields.pixRat || 1) / (zoom || 1));
 			}
 		);
 	}
 
-	static async addScreen(id: number | string, screen: string, devicePixelRatio: number, date?: Date): Promise<void> {
+	static async addScreen(id: number | string, screen: string, devicePixelRatio: number, date?: Date, zoomFactor?: number): Promise<void> {
 
 		if (ScreenshotController.debug)
 			console.warn(`addScreen(${id}, ${screen.length}b, ${devicePixelRatio}pr)`);
@@ -144,7 +148,8 @@ class ScreenshotController {
 					'sessionId': TSSessionId,
 					'added_on': date ? date : new Date(),
 					'screen': screen,
-					'pixRat': devicePixelRatio
+					'pixRat': devicePixelRatio,
+					...(zoomFactor !== undefined ? { zoomFactor } : {})
 				};
 
 			await database.putV2([

@@ -39,7 +39,7 @@ class BGMessageListener {
 				if (request === 'data:,')
 					console.error(new Error(`Damaged screen [data:,]!!!`), {favIconUrl: undefined, ...sender.tab});
 
-				void ScreenshotController.addScreen(sender.tab.id, request, 1/*TabCapture.lastWindowDevicePixelRatio[sender.tab.windowId]*/);
+				void ScreenshotController.addScreen(sender.tab.id, request, 1, undefined, 1);
 			} else if (request.method === '[TS:getScreen]') {
 				void ScreenshotController.getScreen(request.tabId, request.sessionId, (scr, pixRat) => {
 					sendResponse({ scr, pixRat });
@@ -481,7 +481,9 @@ class BGMessageListener {
 			startAt: await getStartedAt(),
 			isFirstTimeTabDiscard: isFirstTimeTabDiscard(tabId),
 			parkedUrl: parkedUrl,
-			tabInfo: tabInfoObject,
+			// The screenshot response already excludes page zoom. Keep it out of the
+			// park-page transform without changing the live tab's metadata.
+			tabInfo: tabInfoObject && { ...tabInfoObject, zoomFactor: 1 },
 			isTabMarkedForUnsuspend: isTabMarkedForUnsuspend(tabId, sessionId, { remove: true }),
 			reloadTabOnRestore: await getReloadTabOnRestore(),
 			tabIconStatusVisualize: await getTabIconStatusVisualize(),
