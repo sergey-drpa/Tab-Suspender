@@ -33,7 +33,10 @@ class PageStateRestoreController {
 		if (targetMapEntry == null)
 			return null;
 
-		//void LocalStore.remove(key);
+		// One restore per expectRestore(). Restoring fires 'change' events, which some pages
+		// answer by reloading (e.g. old.reddit's flair checkbox); a reload inside the TIMEOUT
+		// window must not restore again, or the page reloads in a loop (#15).
+		delete this.tabMap[actualTabId];
 
 		const storedTabIdInt = parseInt(targetMapEntry.storedAsTabId);
 
@@ -57,7 +60,9 @@ class PageStateRestoreController {
 					if (debugScreenCache)
 						console.log('getScreen result: ', Date.now());
 
-					void self.deleteDataRecord(actualTabId);
+					// The record is keyed by the tab ID at park time, which differs from
+					// actualTabId after a browser restart or discard.
+					void self.deleteDataRecord(storedTabIdInt);
 
 					resolve({ formData: fields.data, url: targetMapEntry.url });
 				}
