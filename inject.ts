@@ -18,8 +18,10 @@ async function getTabId() {
 (function() {
 	'use strict';
 
-	window.addEventListener('pageshow', function() {
-		resotreForm();
+	// A normal load is handled by the resotreForm() call below; pageshow only adds bfcache restores.
+	window.addEventListener('pageshow', function(e) {
+		if (e.persisted)
+			resotreForm();
 	});
 
 	/* General */
@@ -680,6 +682,10 @@ async function getTabId() {
 						switch (input.type) {
 							case 'checkbox':
 							case 'radio':
+								// Unchanged values must not fire 'change': pages may act on it (#15)
+								// @ts-ignore
+								if (input.checked === (val === 'checked'))
+									break;
 								// @ts-ignore
 								input.checked = val === 'checked';
 								fireEvent(input, 'change');
@@ -698,6 +704,9 @@ async function getTabId() {
 							case 'tel':
 							case 'url':
 							case 'week':
+								//@ts-ignore
+								if (input.value === val)
+									break;
 								//@ts-ignore
 								input.value = val;
 								fireEvent(input, 'change');
@@ -718,6 +727,9 @@ async function getTabId() {
 				++i;
 				if (i in savedTexts) {
 					try {
+						//@ts-ignore
+						if (textarea.value === savedTexts[i])
+							continue;
 						//@ts-ignore
 						textarea.value = savedTexts[i];
 						fireEvent(textarea, 'change');
