@@ -18,14 +18,14 @@ this.manifest = {
 			'group': 'Enabled',
 			'name': 'active',
 			'type': 'checkbox',
-			'label': 'On'
+			'label': 'Automatic suspension'
 		},
 		{
 			'tab': 'Suspend Settings',
 			'group': 'Enabled',
 			'name': 'enabled-description',
 			'type': 'description',
-			'text': 'Enable or Disable all Tab Suspender activity'
+			'text': 'Allow Tab Suspender to suspend tabs automatically by the suspend interval below. Manual actions (context menu, hotkeys, popup buttons, "Suspend on Ctrl/Cmd+Click") keep working while this is off.'
 		},
 
 		{
@@ -343,7 +343,7 @@ this.manifest = {
 			'group': 'Background color',
 			'name': 'parkBgColor-description',
 			'type': 'description',
-			'text': 'Choose background color to make suspended pages more darker or more lighter (Default value is \'FFFFFF\' - without any color)'
+			'text': 'Choose background color to make suspended pages more darker or more lighter (Default value is \'121212\' - without any color)'
 		},
 
 		{

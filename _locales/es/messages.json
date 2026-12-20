@@ -187,8 +187,8 @@
   },
   "popupAutoSuspendTurnedOff":
   {
-    "message": "La suspensión automática está desactivada",
-    "description": "Message when auto-suspend is disabled"
+    "message": "La suspensión automática está desactivada. La suspensión manual (menú, atajos, botones) sigue funcionando.",
+    "description": "Shown over the interval slider when auto-suspend is disabled"
   },
   "popupIncreaseInterval":
   {

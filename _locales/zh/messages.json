@@ -186,8 +186,8 @@
 	},
 	"popupAutoSuspendTurnedOff":
 	{
-	"message":"自动暂停已关闭",
-	"description":"Tab-Suspender temporarily disabled"
+	"message":"自动暂停已关闭。手动暂停（菜单、快捷键、按钮）仍然可用。",
+	"description":"Shown over the interval slider when auto-suspend is disabled"
 	},
 	"popupIncreaseInterval":
 	{

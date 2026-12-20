@@ -189,8 +189,8 @@
   },
   "popupAutoSuspendTurnedOff":
   {
-    "message": "स्वचालित सस्पेंड बंद है",
-    "description": "Tab-Suspender temporarily disabled"
+    "message": "स्वचालित सस्पेंड बंद है। मैन्युअल सस्पेंड (मेनू, हॉटकी, बटन) अभी भी काम करता है।",
+    "description": "Shown over the interval slider when auto-suspend is disabled"
   },
   "popupIncreaseInterval":
   {

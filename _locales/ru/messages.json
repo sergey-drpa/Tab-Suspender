@@ -189,8 +189,8 @@
   },
   "popupAutoSuspendTurnedOff":
   {
-    "message": "Расширение временно приостановлено",
-    "description": "Tab-Suspender temporarily disabled"
+    "message": "Автоматическая приостановка выключена. Ручная приостановка (меню, горячие клавиши, кнопки) работает.",
+    "description": "Shown over the interval slider when auto-suspend is disabled"
   },
   "popupIncreaseInterval":
   {

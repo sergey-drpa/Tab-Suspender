@@ -189,8 +189,8 @@
   },
   "popupAutoSuspendTurnedOff":
   {
-    "message": "Automatic Suspend is Turned Off",
-    "description": "Tab-Suspender temporarily disabled"
+    "message": "Automatic suspending is turned off. Manual suspend (menu, hotkeys, buttons) still works.",
+    "description": "Shown over the interval slider when auto-suspend is disabled"
   },
   "popupIncreaseInterval":
   {

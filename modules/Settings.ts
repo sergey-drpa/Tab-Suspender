@@ -99,7 +99,7 @@ const DEFAULT_SETTINGS: Settings = {
 	animateTabIconSuspendTimeout: false,
 	tabIconStatusVisualize: false,
 	restoreTabOnStartup: false,
-	parkBgColor: 'FFFFFF',
+	parkBgColor: '121212',
 	autoSuspendOnlyOnBatteryOnly: false,
 	startDiscarted: true,
 	startNormalTabsDiscarted: false,
