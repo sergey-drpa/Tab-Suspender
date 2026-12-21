@@ -25,8 +25,9 @@ interface ParkPageDataBGResponse {
 // and falls back to text-only mode (screenshot lost until manual reload).
 
 function handleGetScreenRequest(request: any, sendResponse: (response?: any) => void): boolean {
-	void ScreenshotController.getScreen(request.tabId, request.sessionId, (scr, pixRat) => {
-		sendResponse({ scr, pixRat });
+	void ScreenshotController.getScreen(request.tabId, request.sessionId, (scr, pixRat, zoomFactor) => {
+		// Issue #68: forward the persisted zoom to the park page
+		sendResponse({ scr, pixRat, zoomFactor });
 	});
 	return true; // For async sendResponse()
 }

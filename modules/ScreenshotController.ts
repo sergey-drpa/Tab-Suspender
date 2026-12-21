@@ -92,7 +92,9 @@ class ScreenshotController {
 
 						if (debugScreenCache)
 							console.log('getScreen then handler added');
-						callback(getScreenCache.screen, getScreenCache.pixRat);
+						// Issue #68: zoomFactor is persisted with the screenshot record;
+						// legacy records (pre-fix) have no field → undefined (park.ts falls back to TabInfo.zoomFactor).
+						callback(getScreenCache.screen, getScreenCache.pixRat, getScreenCache.zoomFactor);
 						getScreenCache = null;
 						if (debugScreenCache)
 							console.log('Screen got from cache!!');
@@ -129,15 +131,17 @@ class ScreenshotController {
 
 				if (debugScreenCache)
 					console.log('getScreen result: ', Date.now());
-				callback(fields['screen'], fields['pixRat'] || 1);
+				// Issue #68: zoomFactor is persisted with the screenshot record;
+				// legacy records (pre-fix) have no field → undefined (park.ts falls back to TabInfo.zoomFactor).
+				callback(fields['screen'], fields['pixRat'] || 1, fields['zoomFactor']);
 			}
 		);
 	}
 
-	static async addScreen(id: number | string, screen: string, devicePixelRatio: number, date?: Date): Promise<void> {
+	static async addScreen(id: number | string, screen: string, devicePixelRatio: number, date?: Date, zoomFactor?: number): Promise<void> {
 
 		if (ScreenshotController.debug)
-			console.warn(`addScreen(${id}, ${screen.length}b, ${devicePixelRatio}pr)`);
+			console.warn(`addScreen(${id}, ${screen.length}b, ${devicePixelRatio}pr, zoom=${zoomFactor})`);
 
 		if (screen != null) {
 			if (devicePixelRatio == null) {
@@ -150,7 +154,13 @@ class ScreenshotController {
 					'sessionId': TSSessionId,
 					'added_on': date ? date : new Date(),
 					'screen': screen,
-					'pixRat': devicePixelRatio
+					'pixRat': devicePixelRatio,
+					// Issue #68: store the tab zoom WITH the screenshot so it survives
+					// a browser restart even when tabInfos persistence missed the tick.
+					// devicePixelRatio includes the zoom, so cssScale() needs the zoom
+					// factor to compensate it (scale = 1/pixRat * zoomFactor).
+					// Omitted when unknown → legacy record shape, zoom undefined on read.
+					...(zoomFactor != null ? {zoomFactor: zoomFactor} : {})
 				};
 
 			await database.putV2([

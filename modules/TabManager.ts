@@ -458,10 +458,12 @@ class TabManager {
 							sessionId: sessionId,
 							tabId: tabId,
 							getScreenPromise: new Promise<void>((resolve) => {
-								ScreenshotController.getScreen(tabId, sessionId, (screen, pixRat) => {
+								ScreenshotController.getScreen(tabId, sessionId, (screen, pixRat, zoomFactor) => {
 									if (getScreenCache != null) {
 										getScreenCache.screen = screen;
 										getScreenCache.pixRat = pixRat;
+										// Issue #68: keep the persisted zoom in the cache entry
+										getScreenCache.zoomFactor = zoomFactor;
 										if (debugScreenCache)
 											console.log('Screen cached.');
 									} else {

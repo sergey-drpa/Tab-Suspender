@@ -156,6 +156,49 @@ describe('ScreenshotController Tests', () => {
       await ScreenshotController.addScreen(tabId, screenData, pixelRatio);
       expect(putCompleted).toBe(true);
     });
+
+    // Issue #68: zoom must be persisted WITH the screenshot record so it
+    // survives a browser restart even when the tabInfos storage loop missed the tick.
+    it('should persist zoomFactor with the screenshot record (issue #68)', async () => {
+      const tabId = 1;
+      const screenData = 'data:image/jpeg;base64,dGVzdA==';
+      const pixelRatio = 2;
+      const zoomFactor = 2;
+      const testDate = new Date('2024-01-01');
+
+      mockDatabase.putV2.mockResolvedValue(undefined);
+
+      await ScreenshotController.addScreen(tabId, screenData, pixelRatio, testDate, zoomFactor);
+
+      expect(mockDatabase.putV2).toHaveBeenCalledWith([
+        {
+          IDB: {
+            table: 'screens',
+            data: {
+              id: tabId,
+              sessionId: 123456,
+              added_on: testDate,
+              screen: screenData,
+              pixRat: pixelRatio,
+              zoomFactor: zoomFactor
+            }
+          }
+        }
+      ]);
+    });
+
+    it('should omit zoomFactor field when not provided (legacy record shape)', async () => {
+      const tabId = 1;
+      const screenData = 'data:image/jpeg;base64,dGVzdA==';
+      const pixelRatio = 2;
+
+      mockDatabase.putV2.mockResolvedValue(undefined);
+
+      await ScreenshotController.addScreen(tabId, screenData, pixelRatio);
+
+      const written = mockDatabase.putV2.mock.calls[0][0][0].IDB.data;
+      expect(written).not.toHaveProperty('zoomFactor');
+    });
   });
 
   describe('getScreen', () => {
@@ -176,14 +219,42 @@ describe('ScreenshotController Tests', () => {
 
       let resultScreen: string;
       let resultPixelRatio: number;
+      let resultZoomFactor: number | undefined;
 
-      await ScreenshotController.getScreen(tabId, sessionId, (screen, pixelRatio) => {
+      await ScreenshotController.getScreen(tabId, sessionId, (screen, pixelRatio, zoomFactor) => {
         resultScreen = screen;
         resultPixelRatio = pixelRatio;
+        resultZoomFactor = zoomFactor;
       });
 
       expect(resultScreen).toBe(expectedScreen);
       expect(resultPixelRatio).toBe(expectedPixelRatio);
+      // Legacy record without zoomFactor → undefined (park.ts falls back to tabInfo)
+      expect(resultZoomFactor).toBeUndefined();
+    });
+
+    // Issue #68: persisted zoom must be returned together with the screenshot
+    it('should return persisted zoomFactor with the screen (issue #68)', async () => {
+      const tabId = 1;
+      const sessionId = 123456;
+      const expectedScreen = 'data:image/jpeg;base64,dGVzdA==';
+      const expectedPixelRatio = 2;
+      const expectedZoom = 2;
+
+      mockDatabase.queryIndex.mockImplementation((config, callback) => {
+        callback({
+          screen: expectedScreen,
+          pixRat: expectedPixelRatio,
+          zoomFactor: expectedZoom
+        });
+      });
+
+      let resultZoomFactor: number | undefined;
+      await ScreenshotController.getScreen(tabId, sessionId, (screen, pixelRatio, zoomFactor) => {
+        resultZoomFactor = zoomFactor;
+      });
+
+      expect(resultZoomFactor).toBe(expectedZoom);
     });
 
     it('should use default sessionId if not provided', () => {

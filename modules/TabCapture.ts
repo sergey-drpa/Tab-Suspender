@@ -1,5 +1,10 @@
 const rootExtensionUri = chrome.runtime.getURL('');
 
+// Issue #68: budget for the chrome.tabs.getZoom read before the screenshot is
+// persisted. On timeout the zoom stays undefined (legacy record shape) instead
+// of persisting a stale/cached value as a real zoom.
+const ZOOM_TIMEOUT_MS = 1000;
+
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 class TabCapture {
 
@@ -84,7 +89,7 @@ class TabCapture {
 									chrome.tabs.captureVisibleTab(tab.windowId, <chrome.tabs.CaptureVisibleTabOptions>{
 										format: 'jpeg',
 										quality: parseInt(await settings.get('screenshotQuality')), // TODO-v4: Cache settings.get('screenshotQuality')
-									}, function(screen: string) {
+									}, async function(screen: string) {
 
 										if (screen == null || screen == '') {
 											console.warn(new Error(`Empty screen captures!!! id: ${tab.id}`), {...actualTab, favIconUrl: undefined});
@@ -125,12 +130,31 @@ class TabCapture {
 											return;
 										}
 
+										// Issue #68: read the tab zoom BEFORE persisting the screenshot and
+										// keep the volatile TabInfo.zoomFactor in memory (park.ts uses it as
+										// fallback while the SW is alive; the persisted record survives restart).
+										// devicePixelRatio includes the zoom, so cssScale() needs this factor
+										// to compensate the preview scale after a browser restart.
+										// A timeout/cached value must NOT be persisted as a real zoom: a
+										// stale `1` next to a fresh pixRat=2 would lock in the very bug
+										// #68 fixes, so on timeout/error the field stays undefined and
+										// park.ts keeps its TabInfo fallback.
+										let zoomFactor: number | undefined;
 										try {
-											chrome.tabs.getZoom(tab.id, function(zoomFactor) {
-												tabInfo.zoomFactor = zoomFactor;
+											zoomFactor = await new Promise<number | undefined>((resolveZoom) => {
+												const zoomTimeout = setTimeout(() => resolveZoom(undefined), ZOOM_TIMEOUT_MS);
+												chrome.tabs.getZoom(tab.id, function(zf) {
+													clearTimeout(zoomTimeout);
+													if (typeof zf === 'number' && zf > 0) {
+														tabInfo.zoomFactor = zf;
+														resolveZoom(zf);
+													} else
+														resolveZoom(undefined);
+												});
 											});
 										} catch (e) {
 											console.warn("Error while fetching tab Zoom:", e);
+											zoomFactor = undefined;
 										}
 
 										if (TabManager.canTabBeScripted(tab)) {
@@ -148,7 +172,9 @@ class TabCapture {
 													else
 														TabCapture.lastWindowDevicePixelRatio[tab.windowId] = devicePixelRatio = returnedDevicePixelRatio;
 
-													await ScreenshotController.addScreen(tab.id, screen, devicePixelRatio);
+													// undefined → addScreen omits zoomFactor (legacy shape);
+													// park.ts then falls back to TabInfo.zoomFactor
+													await ScreenshotController.addScreen(tab.id, screen, devicePixelRatio, undefined, zoomFactor);
 													tabManager.setLastCaptureUrl(tab);
 
 													if (debug)

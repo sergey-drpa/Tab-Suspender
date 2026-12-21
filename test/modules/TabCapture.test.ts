@@ -176,6 +176,65 @@ describe('TabCapture Race Condition Tests', () => {
       expect(captureOrder).toEqual(['screenshot-stored', 'captureTab-resolved']);
     });
 
+    it('should pass the zoom factor from chrome.tabs.getZoom to addScreen (issue #68)', async () => {
+      const mockTab = {
+        id: 1,
+        url: 'https://example.com',
+        status: 'complete',
+        active: true,
+        windowId: 1
+      };
+
+      currentActiveTab = { ...mockTab };
+
+      // Zoom 2 on the page (what getZoom reports)
+      mockChrome.tabs.getZoom = jest.fn((tabId, callback) => {
+        process.nextTick(() => callback(2));
+      });
+
+      await tabCapture.captureTab(mockTab);
+
+      expect(mockScreenshotController.addScreen).toHaveBeenCalledTimes(1);
+      expect(mockScreenshotController.addScreen).toHaveBeenCalledWith(
+        mockTab.id,
+        expect.any(String),
+        2,          // devicePixelRatio from executeScript mock (includes zoom)
+        undefined,  // date
+        2           // zoomFactor — persisted TOGETHER with the screenshot
+      );
+    });
+
+    it('should omit zoomFactor from addScreen when getZoom never answers (issue #68)', async () => {
+      const mockTab = {
+        id: 1,
+        url: 'https://example.com',
+        status: 'complete',
+        active: true,
+        windowId: 1
+      };
+
+      currentActiveTab = { ...mockTab };
+
+      // getZoom never calls back → the 1s guard resolves with undefined
+      mockChrome.tabs.getZoom = jest.fn(() => {});
+      jest.useFakeTimers();
+      const capturePromise = tabCapture.captureTab(mockTab);
+      await Promise.resolve();
+      await Promise.resolve();
+      jest.advanceTimersByTime(1100);
+      jest.useRealTimers();
+      await capturePromise;
+
+      expect(mockScreenshotController.addScreen).toHaveBeenCalledTimes(1);
+      expect(mockScreenshotController.addScreen).toHaveBeenCalledWith(
+        mockTab.id,
+        expect.any(String),
+        2,
+        undefined,
+        undefined // legacy shape — park.ts falls back to TabInfo.zoomFactor
+      );
+    });
+
     it('should propagate addScreen errors', async () => {
       const mockTab = {
         id: 1,

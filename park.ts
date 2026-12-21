@@ -44,6 +44,9 @@ let firstPaintDone = false;
 let parkDataApplied = false;
 let bgNotReadyRetryDone = false;
 let screenState = null; /* last applied [TS:getScreen] answer */
+// Issue #68: zoom persisted WITH the screenshot record (survives browser restart).
+// Takes priority over globalParkData.tabInfo.zoomFactor (volatile, lost on restart).
+let screenshotZoomFactor;
 let isTabMarkedForUnsuspend = false;
 let parkedUrl;
 let restoredFromStorage = false;
@@ -530,11 +533,16 @@ function cssScale(): string {
 
 	// Guard: if screenshotDevicePixelRatio is not set yet, use window.devicePixelRatio as fallback
 	const pixelRatio = screenshotDevicePixelRatio ?? window.devicePixelRatio ?? 1;
-
-	if (pixelRatio != 1 || globalParkData?.tabInfo?.zoomFactor != 1) {
+	// Issue #68: prefer the zoom persisted WITH the screenshot record — it survives
+	// a browser restart; the volatile tabInfo.zoomFactor (from parkData) is only a
+	// fallback for the in-memory/live path.
+	const zoomFactor = screenshotZoomFactor ?? globalParkData?.tabInfo?.zoomFactor;
+	// Guard: undefined zoom (legacy record / parkData not delivered) must NOT
+	// be treated as "no zoom" — only compensate when zoom != 1 is actually known.
+	if ((pixelRatio != null && pixelRatio != 1) || (zoomFactor != null && zoomFactor != 1)) {
 		let scale = 1 / pixelRatio;
-		if (globalParkData?.tabInfo?.zoomFactor != null && globalParkData.tabInfo.zoomFactor != 1) {
-			scale *= globalParkData.tabInfo.zoomFactor;
+		if (zoomFactor != null && zoomFactor != 1) {
+			scale *= zoomFactor;
 		}
 		return 'scale(' + scale + ', ' + scale + ')';
 	}
@@ -571,6 +579,9 @@ function applyScreenState(res): boolean {
 	screenState = res;
 	bgScreen = res.scr;
 	screenshotDevicePixelRatio = res.pixRat ? res.pixRat : window.devicePixelRatio;
+	// Issue #68: zoom persisted with the screenshot record (may be undefined
+	// for legacy records — park.ts then falls back to tabInfo.zoomFactor).
+	screenshotZoomFactor = res.zoomFactor;
 	return true;
 }
 

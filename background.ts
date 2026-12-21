@@ -67,8 +67,16 @@ const tabsMarkedForUnsuspend = [];
 const TABS_MARKED_FOR_UNSUSPEND_TTL = 5000;
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 let batteryLevel = -1.0;
+// Issue #68: typed so ScreenshotController can read `zoomFactor` without `as any`.
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
-let getScreenCache = null;
+let getScreenCache: {
+	sessionId: string | number,
+	tabId: number | string,
+	screen?: string | null,
+	pixRat?: number | null,
+	zoomFactor?: number,
+	getScreenPromise: Promise<void>
+} | null = null;
 // Track Ctrl+Click (Cmd+Click on Mac) for suspending next tab
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 let nextTabShouldBeSuspended = false;

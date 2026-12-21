@@ -78,6 +78,8 @@
 | 4.10 | Screenshot NOT captured during Ctrl+Click suspension | P2 | Unit | ✅ | `CtrlClickSuspend.test.ts` |
 | 4.11 | Screenshot quality setting is forwarded to `captureVisibleTab` (10% vs 100%) | P3 | Unit | ✅ | `TabCapture.test.ts` |
 | 4.14 | Cold start: a restored `park.html` is answered before the async settings-init chain completes (early BG listener registered in the SW's first turn; it removes itself once the real `BGMessageListener` exists). The park page is painted non-blocking: first paint ≤ 3 s, and a late `{ error: 'bgNotReady' }` answer triggers ONE background retry that upgrades the already painted page instead of blocking it | P0 | E2E | ✅ | `cold-start-park-page.test.ts`; Issue #68 — text-only after restart is a hard failure, and the page must never wait longer than its first-paint budget |
+| 4.12 | Tab zoom is persisted WITH the screenshot record: `addScreen` stores `zoomFactor`, `getScreen` returns it; legacy records omit it and fall back to `TabInfo.zoomFactor` | P1 | Unit | ✅ | `ScreenshotController.test.ts`; Issue #68: `cssScale()` = `1/pixRat × zoom`, `pixRat` includes the zoom, so the zoom must survive a browser restart alongside it |
+| 4.13 | 200% zoom screenshot preview fills the viewport after a browser restart (no 1/4-size preset) | P0 | E2E | ✅ | `zoom-screenshot-restart.test.ts`; Issue #68: fill ratio ≈ 1.0 on the auto-restored page and on a warm reload |
 
 ---
 
@@ -209,6 +211,7 @@
 | 14.2 | MAX_CAPTURE quota error → graceful rejection, no crash | P2 | Unit | ✅ | `TabCapture.test.ts` |
 | 14.3 | chrome:// page → error caught, suspension not broken | P2 | Unit | ✅ | `TabCapture.test.ts` |
 | 14.4 | Tab closed during capture → no unhandled exception | P2 | Unit | ✅ | `TabCapture.test.ts` |
+| 14.5 | The zoom read by `chrome.tabs.getZoom` is passed to `addScreen`; on getZoom timeout/error `zoomFactor` stays `undefined` (legacy shape) instead of a stale cached value | P1 | Unit | ✅ | `TabCapture.test.ts`; Issue #68 — a stale `1` next to a fresh `pixRat=2` would lock in the original bug |
 
 ---
 
@@ -290,14 +293,15 @@ Remaining ❌ cases cannot be covered for the following reasons:
 | `tab-group-session-restore-autorestore.test.ts` | 5.10 (autoRestoreTab/reloadTabOnRestore variant) | ✅ |
 | `tab-group-session-restore-race.test.ts` | 5.10 (activation race probe) | ✅ |
 | `cold-start-park-page.test.ts` | 4.14 | ✅ |
+| `zoom-screenshot-restart.test.ts` | 4.13, 4.14 (cold-start context) | ✅ |
 
 ## Jest unit tests (files)
 
 | File | Covers | Status |
 |------|--------|--------|
 | `CtrlClickSuspend.test.ts` | 10.1, 10.2, 10.3, 4.10 | ✅ |
-| `ScreenshotController.test.ts` | 4.7, 12.2 | ✅ |
-| `TabCapture.test.ts` | 14.1, 14.2, 14.3, 14.4, 4.11 | ✅ |
+| `ScreenshotController.test.ts` | 4.7, 4.12, 12.2 | ✅ |
+| `TabCapture.test.ts` | 14.1, 14.2, 14.3, 14.4, 14.5, 4.11 | ✅ |
 | `TabObserver.AutoSuspension.test.ts` | 1.2, 1.3, 1.4, 1.6, 1.7, 1.9, 1.10, 1.11, 1.12 | ✅ |
 | `TabObserver.Battery.test.ts` | 7.1, 7.2, 7.3, 7.4 | ✅ |
 | `TabObserver.ActiveDisabled.test.ts` | 1.5 | ✅ |
