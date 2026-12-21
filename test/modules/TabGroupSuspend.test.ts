@@ -69,13 +69,36 @@ import '../typing/global.d';
   injectJS: jest.fn()
 };
 
+// Dependencies of the REAL parkTab (loaded from TabParkController below)
+(global as any).LocalStore = {
+  set: jest.fn().mockResolvedValue(undefined),
+  get: jest.fn().mockResolvedValue(undefined),
+  remove: jest.fn().mockResolvedValue(undefined)
+};
+(global as any).LocalStoreKeys = {
+  PARK_HISTORY: 'parkHistory',
+  CLOSE_HISTORY: 'closeHistory'
+};
+(global as any).formRestoreController = {
+  collectPageState: jest.fn().mockResolvedValue({ videoTime: null })
+};
+
 (global as any).ContextMenuController = {
   menuIdMap: {}
 };
 
 (global as any).ScreenshotController = {
-  getScreen: jest.fn()
+  getScreen: jest.fn(),
+  // dependency of the REAL parkTab — answers "screen exists" so parkTab takes
+  // the screen-exists branch (the no-screen branch parks via content-script
+  // messaging that the shared Chrome mock does not complete)
+  isScreenExist: jest.fn((tabId: number, _s: any, cb: (v: number) => void) => cb(1))
 };
+
+(global as any).chrome = (global as any).chrome || {};
+(global as any).chrome.tabs = (global as any).chrome.tabs || {};
+(global as any).chrome.tabs.remove = jest.fn();
+(global as any).chrome.tabs.update = jest.fn().mockResolvedValue(undefined);
 
 const BrowserActionControl = jest.fn().mockImplementation(() => ({
   updateStatus: jest.fn(),
@@ -93,71 +116,9 @@ const HistoryOpenerController = jest.fn().mockImplementation(() => ({
 (global as any).BrowserActionControl = BrowserActionControl;
 (global as any).HistoryOpenerController = HistoryOpenerController;
 
-// Define parkTabGroup and unsuspendTabGroup functions globally for testing
-// These are simplified versions based on the actual implementation
-(global as any).parkTabGroup = function(tab: chrome.tabs.Tab) {
-  if (tab == null || tab.groupId === -1) {
-    console.warn('Cannot suspend tab group: tab is not in a group');
-    return;
-  }
-
-  const groupId = tab.groupId;
-
-  (chrome.windows.get as jest.Mock)(tab.windowId, { 'populate': true }, async function(window: chrome.windows.Window) {
-    let number = 0;
-    for (const j in window.tabs) {
-      if (window.tabs.hasOwnProperty(j)) {
-        const currentTab = window.tabs[j];
-        // Only suspend tabs in the same group
-        if (currentTab.groupId === groupId) {
-          const TabManager = (global as any).TabManager;
-          if (TabManager && TabManager.isTabURLAllowedForPark(currentTab)) {
-            const tabManager = (global as any).tabManager;
-            if (tabManager && !await tabManager.isExceptionTab(currentTab)) {
-              const parkTab = (global as any).parkTab;
-              if (parkTab) {
-                await parkTab(currentTab, currentTab.id, { bulkNumber: (currentTab.discarded ? number++ : null) });
-              }
-            }
-          }
-        }
-      }
-    }
-  });
-};
-
-(global as any).unsuspendTabGroup = function(tab: chrome.tabs.Tab) {
-  if (tab == null || tab.groupId === -1) {
-    console.warn('Cannot unsuspend tab group: tab is not in a group');
-    return;
-  }
-
-  const groupId = tab.groupId;
-  let openedIndex = 1;
-
-  (chrome.windows.get as jest.Mock)(tab.windowId, { 'populate': true }, function(window: chrome.windows.Window) {
-    for (const j in window.tabs) {
-      if (window.tabs.hasOwnProperty(j)) {
-        const currentTab = window.tabs[j];
-        // Only unsuspend tabs in the same group
-        const TabManager = (global as any).TabManager;
-        if (currentTab.groupId === groupId && TabManager && TabManager.isTabParked(currentTab)) {
-          const tmpFunction = function(currentTab: chrome.tabs.Tab) {
-            const clzOpenedIndex = openedIndex++;
-            setTimeout(function() {
-              const tabManager = (global as any).tabManager;
-              if (tabManager) {
-                tabManager.unsuspendTab(currentTab);
-              }
-            }, 1000 * clzOpenedIndex);
-          };
-
-          tmpFunction(currentTab);
-        }
-      }
-    }
-  });
-};
+// parkTabGroup / unsuspendTabGroup are the REAL implementations exported to
+// global scope by modules/TabParkController.ts (loaded in beforeEach via require)
+// — per project rule, tests must call the real implementation, not keep a copy.
 
 describe('Tab Group Suspend/Unsuspend', () => {
   let tabManager: any;
@@ -170,9 +131,8 @@ describe('Tab Group Suspend/Unsuspend', () => {
     jest.clearAllMocks();
     jest.resetModules();
 
-    // Reset parkTab mock
+    // Reset parkTab mock (assigned to global AFTER require below)
     parkTabMock = jest.fn().mockResolvedValue(undefined);
-    (global as any).parkTab = parkTabMock;
 
     // Reset chrome.windows.get mock
     mockChromeWindowsGet = jest.fn();
@@ -189,6 +149,19 @@ describe('Tab Group Suspend/Unsuspend', () => {
 
     // Make TabManager available globally
     (global as any).TabManager = TabManager;
+
+    // Load the real TabParkController — exports parkTabGroup / unsuspendTabGroup
+    // / parkTab to global scope, plus HISTORY_KEEP_LAST_N_ITEMS
+    require('../../modules/TabParkController');
+
+    // Reset park history used by the real parkTab
+    (global as any).parkHistory = [];
+    (global as any).closeHistory = [];
+
+    // Substitute the global parkTab AFTER the module load: parkTabGroup calls
+    // the global parkTab at invocation time, so the mock is what the group
+    // suspend path must hit (the test asserts on parkTabMock calls).
+    (global as any).parkTab = parkTabMock;
 
     // Initialize TabManager
     tabManager = new TabManager(

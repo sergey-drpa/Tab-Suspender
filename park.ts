@@ -602,19 +602,9 @@ chrome.runtime.onMessage.addListener((message) => {
 		if (message.anyWay)
 			goBack();
 		else {
-			// Fix for Tab Group bug: Check if THIS tab (where park.html is running) matches the message
-			// Chrome changes tab ID on discard/restore, so we need to check both:
-			// 1. Current tab ID (message.tab.id) - new ID after restore
-			// 2. Origin tab ID (message.originRefId) - old ID before discard (stored in URL)
-			const myTabId = parseInt(tabId);
-			const messageTabId = message.tab && message.tab.id;
-			const originRefId = message.originRefId;
-
 			// Match if either current ID or origin ID matches
-			const isMatch = (!isNaN(myTabId) && messageTabId && myTabId === messageTabId) ||
-			                (!isNaN(myTabId) && originRefId && myTabId === originRefId);
-
-			if (isMatch) {
+			// (logic lives in modules/TabMatchUtil.ts — single source of truth shared with unit tests)
+			if (isRestoreMessageMatch(tabId, message.tab && message.tab.id, message.originRefId)) {
 				goBack();
 			}
 		}
@@ -1065,3 +1055,22 @@ window.drawAddPageToWhiteListDialog = () => {
 	document.getElementsByTagName('body')[0].appendChild(iframe);
 };
 })();
+
+/**
+ * Restore-message matching for park.html: Chrome changes tab ID on discard/restore,
+ * so the message matches if either the current tab ID or the origin (old) ID fits.
+ * Top-level (outside the bootstrap IIFE): in the browser it is a plain global
+ * function the IIFE calls; in jest the module.exports below lets unit tests
+ * require() the REAL implementation instead of keeping a duplicated copy.
+ */
+function isRestoreMessageMatch(myTabIdStr: string | null, messageTabId: number | undefined, originRefId: number | undefined): boolean {
+	const myTabId = parseInt(myTabIdStr as string);
+
+	return (!isNaN(myTabId) && !!messageTabId && myTabId === messageTabId) ||
+	       (!isNaN(myTabId) && !!originRefId && myTabId === originRefId);
+}
+
+// CommonJS export so unit tests call the REAL matching implementation
+// (see UnsuspendCurrentTabInGroup.test.ts). No effect in the browser build.
+if (typeof module != 'undefined')
+	module.exports = { isRestoreMessageMatch };

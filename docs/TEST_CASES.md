@@ -58,6 +58,7 @@
 | 3.7 | Invalid regex — caught, extension does not crash | P2 | Unit | ✅ | `WhiteList.test.ts` |
 | 3.8 | chrome:// and extension:// URLs are never suspended | P0 | E2E | ✅ | `protected-urls.test.ts` |
 | 3.9 | "Ignore tab" (per-session) — tab not suspended until restart | P2 | E2E | ✅ | `whitelist-ignore.test.ts` Phase C |
+| 3.10 | MANUAL suspend (popup/context menu → `parkTab`) bypasses whitelist, ignore list, pinned, audible, grouped and `nonCmpltInput` exceptions — `parkTab` never calls `isExceptionTab` (FR #1); bulk paths (`parkTabs`, `parkTabGroup`) still respect exceptions; chrome:// pages stay protected via `isTabURLAllowedForPark` | P1 | Unit | ✅ | `TabParkController.ManualSuspendBypass.test.ts` (real `parkTab`/`parkTabs`/`parkTabGroup`, exported to global) |
 
 ---
 

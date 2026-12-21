@@ -73,6 +73,10 @@ const mockReloadHistoryPage = jest.fn();
 
 // ─── Load module (makes closeTab, parkTab global) ────────────────────────────
 
+// Production constant — imported from the module instead of a hardcoded 300
+// (single source of truth; module.exports set by TabParkController.ts)
+const HISTORY_KEEP_LAST_N_ITEMS = require('../../modules/TabParkController').HISTORY_KEEP_LAST_N_ITEMS as number;
+
 // We reset modules in beforeEach so the module re-runs cleanly each test
 let closeTabFn: (tabId: number, tab: chrome.tabs.Tab) => void;
 let parkTabFn:  (tab: chrome.tabs.Tab, tabId: number, options?: any) => Promise<void>;
@@ -183,10 +187,10 @@ describe('8.4 — closeTab adds entry to closeHistory', () => {
     expect(mockReloadHistoryPage).toHaveBeenCalledTimes(1);
   });
 
-  it('caps closeHistory at 300 entries — adding a 301st drops the oldest', () => {
-    // Pre-fill with 300 entries
+  it('caps closeHistory at HISTORY_KEEP_LAST_N_ITEMS entries — adding one more drops the oldest', () => {
+    // Pre-fill with the production limit
     const hist: any[] = [];
-    for (let i = 0; i < 300; i++) {
+    for (let i = 0; i < HISTORY_KEEP_LAST_N_ITEMS; i++) {
       hist.push({ timestamp: i, url: `https://old${i}.com`, title: `Old ${i}`, tabId: String(i), sessionId: '0' });
     }
     (global as any).closeHistory = hist;
@@ -195,19 +199,19 @@ describe('8.4 — closeTab adds entry to closeHistory', () => {
     closeTabFn(999, newTab);
 
     const updated: any[] = (global as any).closeHistory;
-    expect(updated.length).toBe(300);
+    expect(updated.length).toBe(HISTORY_KEEP_LAST_N_ITEMS);
     expect(updated[0].tabId).toBe('999'); // newest is first
   });
 
-  it('caps closeHistory at 300 entries when starting from empty and adding 305', () => {
-    for (let i = 0; i < 305; i++) {
+  it('caps closeHistory at HISTORY_KEEP_LAST_N_ITEMS when starting from empty and adding 5 more', () => {
+    for (let i = 0; i < HISTORY_KEEP_LAST_N_ITEMS + 5; i++) {
       const tab = makeParkedTab(i, i, `https://site${i}.com`);
       closeTabFn(i, tab);
     }
 
-    expect((global as any).closeHistory.length).toBe(300);
-    // Most recent call was i=304
-    expect((global as any).closeHistory[0].tabId).toBe('304');
+    expect((global as any).closeHistory.length).toBe(HISTORY_KEEP_LAST_N_ITEMS);
+    // Most recent call is the last one added
+    expect((global as any).closeHistory[0].tabId).toBe(String(HISTORY_KEEP_LAST_N_ITEMS + 4));
   });
 });
 
@@ -294,30 +298,30 @@ describe('12.7 — parkHistory limited to 300 entries (LIFO)', () => {
     expect((global as any).parkHistory.length).toBe(1);
   });
 
-  it('caps parkHistory at 300 when 305 distinct tabs are parked', async () => {
-    // Park 305 tabs with distinct IDs to avoid duplicate detection
-    for (let i = 0; i < 305; i++) {
+  it('caps parkHistory at HISTORY_KEEP_LAST_N_ITEMS when limit+5 distinct tabs are parked', async () => {
+    // Park limit+5 tabs with distinct IDs to avoid duplicate detection
+    for (let i = 0; i < HISTORY_KEEP_LAST_N_ITEMS + 5; i++) {
       const tab = makeTab({ id: i + 1000, url: `https://site${i}.com`, title: `Site ${i}` });
       await callParkTab(tab, i + 1000, i); // unique sessionId per call defeats duplicate check
     }
 
     const hist: any[] = (global as any).parkHistory;
-    expect(hist.length).toBe(300);
+    expect(hist.length).toBe(HISTORY_KEEP_LAST_N_ITEMS);
   });
 
-  it('caps parkHistory at 300 — oldest entries (highest index) are dropped', async () => {
-    // Park 305 tabs
-    for (let i = 0; i < 305; i++) {
+  it('caps parkHistory at HISTORY_KEEP_LAST_N_ITEMS — oldest entries (highest index) are dropped', async () => {
+    // Park limit+5 tabs
+    for (let i = 0; i < HISTORY_KEEP_LAST_N_ITEMS + 5; i++) {
       const tab = makeTab({ id: i + 2000, url: `https://site${i}.com`, title: `Site ${i}` });
       await callParkTab(tab, i + 2000, i);
     }
 
     const hist: any[] = (global as any).parkHistory;
     // The first parked entries (i=0..4) should have been dropped
-    // Most recent entry (i=304) should be at index 0
-    expect(hist[0].tabId).toBe(304 + 2000);
-    // Should contain exactly 300 entries
-    expect(hist.length).toBe(300);
+    // Most recent entry (the last one added) should be at index 0
+    expect(hist[0].tabId).toBe((HISTORY_KEEP_LAST_N_ITEMS + 4) + 2000);
+    // Should contain exactly the production limit of entries
+    expect(hist.length).toBe(HISTORY_KEEP_LAST_N_ITEMS);
   });
 
   it('calls LocalStore.set with PARK_HISTORY key after each park', async () => {

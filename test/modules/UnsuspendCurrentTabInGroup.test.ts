@@ -87,6 +87,19 @@ const TabObserver = {
 	tickSize: 1000
 };
 
+// park.ts bootstrap (IIFE) registers a chrome.runtime.onMessage listener at
+// require-time — the shared Chrome.ts mock does not define it, so provide a
+// minimal stub BEFORE requiring the module. Async continuation of the IIFE is
+// harmless: its sendMessage promise just resolves in the background.
+(global as any).chrome.runtime.onMessage = {
+	addListener: jest.fn()
+};
+
+// REAL implementation of the park.ts restore-message matching
+// (top-level function inside park.ts itself, required via CommonJS export)
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { isRestoreMessageMatch } = require('../../park');
+
 // Make classes available globally
 (global as any).BrowserActionControl = BrowserActionControl;
 (global as any).HistoryOpenerController = HistoryOpenerController;
@@ -350,7 +363,7 @@ describe('Unsuspend Current Tab in Tab Group - Bug Fix', () => {
 	describe('park.html Matching Logic', () => {
 		it('should match tab when current ID matches', () => {
 			// Simulate park.html receiving RestoreMessage
-			const parkUrlTabId = 100; // From URL: ?tabId=100
+			const parkUrlTabId = '100'; // From URL: ?tabId=100
 
 			const message = {
 				method: '[AutomaticTabCleaner:RestoreMessage]',
@@ -358,20 +371,15 @@ describe('Unsuspend Current Tab in Tab Group - Bug Fix', () => {
 				originRefId: undefined
 			};
 
-			// Matching logic from park.ts
-			const myTabId = parkUrlTabId;
-			const messageTabId = message.tab.id;
-			const originRefId = message.originRefId;
-
-			const isMatch = (!isNaN(myTabId) && messageTabId && myTabId === messageTabId) ||
-			                (!isNaN(myTabId) && originRefId && myTabId === originRefId);
+			// REAL matching logic (modules/TabMatchUtil.ts, used by park.ts)
+			const isMatch = isRestoreMessageMatch(parkUrlTabId, message.tab.id, message.originRefId);
 
 			expect(isMatch).toBe(true);
 		});
 
 		it('should match tab when originRefId matches (after Chrome replacement)', () => {
 			// Simulate park.html with old ID in URL
-			const parkUrlTabId = 100; // From URL: ?tabId=100
+			const parkUrlTabId = '100'; // From URL: ?tabId=100
 
 			const message = {
 				method: '[AutomaticTabCleaner:RestoreMessage]',
@@ -379,17 +387,11 @@ describe('Unsuspend Current Tab in Tab Group - Bug Fix', () => {
 				originRefId: 100  // Old ID
 			};
 
-			// Matching logic from park.ts
-			const myTabId = parkUrlTabId;
-			const messageTabId = message.tab.id;
-			const originRefId = message.originRefId;
-
-			const matchWithCurrent = !isNaN(myTabId) && messageTabId && myTabId === messageTabId;
-			const matchWithOrigin = !isNaN(myTabId) && originRefId && myTabId === originRefId;
-			const isMatch = matchWithCurrent || matchWithOrigin;
+			// REAL matching logic (modules/TabMatchUtil.ts, used by park.ts)
+			const matchWithCurrent = !isNaN(parseInt(parkUrlTabId)) && !!message.tab.id && parseInt(parkUrlTabId) === message.tab.id;
+			const isMatch = isRestoreMessageMatch(parkUrlTabId, message.tab.id, message.originRefId);
 
 			expect(matchWithCurrent).toBe(false); // 100 !== 101
-			expect(matchWithOrigin).toBe(true);   // 100 === 100
 			expect(isMatch).toBe(true); // Should restore via originRefId
 		});
 
@@ -404,13 +406,8 @@ describe('Unsuspend Current Tab in Tab Group - Bug Fix', () => {
 				originRefId: 200
 			};
 
-			// Matching logic
-			const myTabId = parkUrlTabId;
-			const messageTabId = message.tab.id;
-			const originRefId = message.originRefId;
-
-			const isMatch = (!isNaN(myTabId) && messageTabId && myTabId === messageTabId) ||
-			                (!isNaN(myTabId) && originRefId && myTabId === originRefId);
+			// REAL matching logic (modules/TabMatchUtil.ts, used by park.ts)
+			const isMatch = isRestoreMessageMatch(String(parkUrlTabId), message.tab.id, message.originRefId);
 
 			expect(isMatch).toBe(false); // Should NOT match
 		});

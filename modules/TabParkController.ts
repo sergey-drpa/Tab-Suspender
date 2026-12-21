@@ -66,6 +66,12 @@ function parkTabGroup(tab: chrome.tabs.Tab) {
 	const groupId = tab.groupId;
 
 	chrome.windows.get(tab.windowId, { 'populate': true }, async function(window: chrome.windows.Window) {
+		// Resolve parkTab through the global reference when available so unit
+		// tests can substitute it (ts-jest wraps this file as a CommonJS module,
+		// where the lexical name would be unresolvable from outside). In the
+		// browser `global` is undefined and the lexical (same-scope) function is
+		// used — behaviour is identical in production.
+		const parkTabFn = ((typeof global !== "undefined" && (global as any).parkTab) || parkTab);
 		let number = 0;
 		for (const j in window.tabs) {
 			if (window.tabs.hasOwnProperty(j)) {
@@ -74,7 +80,7 @@ function parkTabGroup(tab: chrome.tabs.Tab) {
 				if (currentTab.groupId === groupId) {
 					if (TabManager.isTabURLAllowedForPark(currentTab)) {
 						if (!await tabManager.isExceptionTab(currentTab)) {
-							await parkTab(currentTab, currentTab.id, { bulkNumber: (currentTab.discarded ? number++ : null) });
+							await parkTabFn(currentTab, currentTab.id, { bulkNumber: (currentTab.discarded ? number++ : null) });
 						}
 					}
 				}
@@ -456,4 +462,17 @@ if (typeof global !== "undefined") {
 	(global as any).discardTab = discardTab;
 	(global as any).closeTab = closeTab;
 	(global as any).parkTab = parkTab;
+	// Bulk suspend helpers: exported so unit tests can call the REAL implementations
+	// (whitelist/exception filtering lives here — see TabParkController.ManualSuspendBypass.test.ts)
+	(global as any).parkTabs = parkTabs;
+	(global as any).parkTabGroup = parkTabGroup;
+	// exported so unit tests call the real implementation
+	// (see TabGroupSuspend.test.ts)
+	(global as any).unsuspendTabGroup = unsuspendTabGroup;
+	(global as any).HISTORY_KEEP_LAST_N_ITEMS = HISTORY_KEEP_LAST_N_ITEMS;
 }
+
+// CommonJS exports so unit tests can import constants/factories directly
+// (see TabParkController.History.test.ts). No effect in the browser build.
+if (typeof module != 'undefined')
+	module.exports = { HISTORY_KEEP_LAST_N_ITEMS };
