@@ -10,6 +10,13 @@ void (async ()=>{
 const DEBUG = true;
 const debugPerformance = true;
 
+// Issue #68 (cold start): first-paint budgets. The screen budget is the Issue #27
+// timeout (unchanged); park data gets a slightly longer one, and if it misses, the
+// page paints degraded (text-only) and upgrades itself when the answer arrives.
+const SCREEN_FIRST_PAINT_TIMEOUT_MS = 2500;
+const PARK_DATA_FIRST_PAINT_TIMEOUT_MS = 3000;
+const BG_NOT_READY_RETRY_DELAY_MS = 1500;
+
 if (debugPerformance) {
 	console.log('Compiled inside: ', Date.now());
 	console.time('Load time...');
@@ -30,6 +37,13 @@ let tabId;
 let targetUrl;
 let bgScreen = null; /* TEMPORARLY VARDON'T FORGGOT TO CLEAN AFTER DRAW! */
 let screenshotDevicePixelRatio;
+// Issue #68 (cold start): state of the non-blocking first paint. The page is
+// painted as soon as an answer is available; a late answer only upgrades the
+// page that is already on screen (refreshParkPage).
+let firstPaintDone = false;
+let parkDataApplied = false;
+let bgNotReadyRetryDone = false;
+let screenState = null; /* last applied [TS:getScreen] answer */
 let isTabMarkedForUnsuspend = false;
 let parkedUrl;
 let restoredFromStorage = false;
@@ -92,16 +106,46 @@ try {
 
 	tabId = searchParams.get('tabId');
 
-	// Fix for Issue #27: Add 2.5-second timeout to screenPromise to prevent hanging
-	screenPromise = withTimeout(
-		chrome.runtime.sendMessage({ method: '[TS:getScreen]', tabId, sessionId: searchParams.get('sessionId') }),
-		2500,
-		{ scr: null, pixRat: null }  // fallback: screenshot unavailable
-	);
+	// Issue #68 (cold start): BOTH park-page requests are NON-BLOCKING.
+	// A restored tab is painted as soon as an answer is available; a late answer
+	// only upgrades the page that is already on screen. Previously the page
+	// awaited [TS:dataForParkPage] with no budget at all, so a tab restored right
+	// after a browser restart could stay blank until the (slow) service-worker
+	// settings-init chain answered — and then degraded to text-only for good.
+	const sessionIdParam = searchParams.get('sessionId');
+	const getScreenRequest = chrome.runtime.sendMessage({ method: '[TS:getScreen]', tabId, sessionId: sessionIdParam });
+	const parkDataRequest = chrome.runtime.sendMessage({ method: '[TS:dataForParkPage]', tabId, sessionId: sessionIdParam });
 
-	const parkData: ParkPageDataBGResponse = await chrome.runtime.sendMessage({ method: '[TS:dataForParkPage]', tabId, sessionId: searchParams.get('sessionId') }); //.then((parkData: ParkPageDataBGResponse) => {
+	// Fix for Issue #27: 2.5-second budget for the FIRST paint (unchanged).
+	screenPromise = withTimeout(getScreenRequest, SCREEN_FIRST_PAINT_TIMEOUT_MS, { scr: null, pixRat: null });
 
-		globalParkData = parkData;
+	// A screenshot that arrives after the first paint is still applied below —
+	// otherwise it was lost until a manual page reload.
+	void getScreenRequest.then((res) => {
+		if (applyScreenState(res))
+			refreshParkPage();
+	}).catch(console.error);
+
+	let parkData: ParkPageDataBGResponse = null;
+	try {
+		parkData = await withTimeout(parkDataRequest, PARK_DATA_FIRST_PAINT_TIMEOUT_MS, null);
+	} catch (e) {
+		console.error('parkData request failed:', e);
+	}
+
+	const parkDataIsLate = parkData == null || isBgNotReady(parkData);
+	if (parkDataIsLate) {
+		console.warn(`parkData unavailable within ${PARK_DATA_FIRST_PAINT_TIMEOUT_MS} ms — painting degraded page, late answer upgrades it`);
+		parkData = <ParkPageDataBGResponse>{};
+	}
+	parkDataApplied = !parkDataIsLate;
+	globalParkData = parkData;
+
+	if (parkDataIsLate) {
+		// The answer arrives later (including {error:'bgNotReady'} from the early
+		// listener): one non-blocking retry, then upgrade the painted page.
+		void parkDataRequest.then((late) => applyLateParkData(late)).catch(applyLateParkDataFailure);
+	}
 
 		// @ts-expect-error
 		window.domLoadedPromise.then(() => {
@@ -154,11 +198,7 @@ try {
 				if (debugPerformance)
 					console.log('Continue Check: ', Date.now());
 
-				parkedUrl = parkData.parkedUrl;
-				restoredFromStorage = parkData.restoredFromStorage === true;
-				isGrouped = parkData.isGrouped === true;
-
-				isTabMarkedForUnsuspend = parkData.isTabMarkedForUnsuspend;
+				applyParkDataState(parkData);
 
 				if (DEBUG)
 					console.log('isTabMarkedForUnsuspend: ', isTabMarkedForUnsuspend);
@@ -166,58 +206,38 @@ try {
 				if (isTabMarkedForUnsuspend) {
 					document.getElementById('resoteImg').style.display = 'none';
 					document.getElementById('topRestore').style.display = 'none';
-					reloadTabOnRestore = parkData.reloadTabOnRestore;
 					setTimeout(continueStart, 0);
 				} else {
 					if (debugPerformance)
 						console.log('Get Screen: ', Date.now());
 
-					tabIconStatusVisualize = parkData.tabIconStatusVisualize;
-					tabIconOpacityChange = parkData.tabIconOpacityChange;
+					// First paint. Reaching here means the data answer (or its
+					// first-paint placeholder) is already applied; the screen budget
+					// is ≤ 2.5 s (Issue #27). A screen that misses this budget is
+					// applied later by the late-answer handler (refreshParkPage).
+					screenPromise.then((res) => {
+						if (debugPerformance)
+							console.log('Get Screen Loaded: ', Date.now());
 
-					screenPromise.then(({scr, pixRat}) => {
-						try {
-							if (debugPerformance)
-								console.log('Get Screen Loaded: ', Date.now());
+						applyScreenState(res);
+						if (screenState == null)
+							console.error(new Error('Screen image is null!'));
 
-							if(scr == null) {
-								throw new Error('Screen image is null!');
-							}
-
-							bgScreen = scr;
-							if (!pixRat) {
-								screenshotDevicePixelRatio = window.devicePixelRatio;
-							} else {
-								screenshotDevicePixelRatio = pixRat;
-							}
-							/* EXPERIMANTAL */
-							setTimeout(() => { drawContent(parkData);}, 0);
-							//drawContent(bgpage);
-							setTimeout(continueStart, 0);
-						} catch (e) {
-							console.error(e);
-
-							//applyRestoreButtonView(bgpage);
-							setTimeout(() => { drawContent(parkData);}, 0);
-							//drawContent(bgpage);
-							setTimeout(continueStart, 0);
-						}
+						setTimeout(() => {
+							drawContent(parkData);
+							markFirstPaintDone();
+						}, 0);
+						//drawContent(bgpage);
+						setTimeout(continueStart, 0);
 					}).catch((e) => {
 						console.error('screenPromise failed or timeout:', e);
 						// Continue rendering page without screenshot
-						setTimeout(() => { drawContent(parkData);}, 0);
+						setTimeout(() => {
+							drawContent(parkData);
+							markFirstPaintDone();
+						}, 0);
 						setTimeout(continueStart, 0);
 					});
-
-					if (debugPerformance)
-						console.log('Apply background: ', Date.now());
-
-					applysSreenshotCssStyle(parkData.screenshotCssStyle);
-					//applyRestoreButtonView(bgpage.getRestoreButtonView());
-					restoreEvent = parkData.restoreEvent;
-					reloadTabOnRestore = parkData.reloadTabOnRestore;
-					restoredFromStorage = parkData.restoredFromStorage === true;
-					isGrouped = parkData.isGrouped === true;
 
 					createTitleAndIcon(true);
 				}
@@ -233,7 +253,12 @@ try {
 	// @ts-expect-error
 	window.domLoadedPromise.then(() => {
 		applyRestoreButtonView();
-		setTimeout(drawContent, 0);
+		// Issue #68: keep even this degraded frame upgradeable — a late answer
+		// (screenshot / park data) re-renders it instead of being lost.
+		setTimeout(() => {
+			drawContent(<ParkPageDataBGResponse>{});
+			markFirstPaintDone();
+		}, 0);
 		setTimeout(continueStart, 0);
 	});
 }
@@ -333,6 +358,10 @@ function applyBackground(color) {
 }
 
 function applysSreenshotCssStyle(cssText) {
+	// Issue #68: degraded first paint has no park data (and therefore no style).
+	if (cssText == null)
+		return;
+
 	const screenImgElement = document.getElementById('screen');
 	screenImgElement.style.cssText = cssText;
 	applyPixelRatio(screenImgElement);
@@ -519,6 +548,115 @@ function applyPixelRatio(screenImg) {
 	} catch (e) {
 		console.error(e);
 	}
+}
+
+// ── Issue #68 (cold start): non-blocking first paint ─────────────────────────
+// Both park-page answers can arrive AFTER the page was already painted (late
+// service-worker start). These helpers keep a single source of truth for the
+// screenshot and re-render the page instead of leaving it degraded until a
+// manual reload. Nothing here blocks: the page is painted first, upgraded later.
+
+function isBgNotReady(data): boolean {
+	return data != null && typeof data === 'object' && data.error === 'bgNotReady';
+}
+
+// Applies the [TS:getScreen] answer once (first paint or a late answer).
+// Returns true only when it changed the state (so callers know to re-render).
+function applyScreenState(res): boolean {
+	if (res == null || res.scr == null)
+		return false;
+	if (screenState != null)
+		return false; // already applied
+
+	screenState = res;
+	bgScreen = res.scr;
+	screenshotDevicePixelRatio = res.pixRat ? res.pixRat : window.devicePixelRatio;
+	return true;
+}
+
+// Applies park data to the page state. Unlike a plain field-by-field assignment
+// it never overwrites a working default with an absent value: a degraded first
+// paint carries no data at all, and `restoreEvent = undefined` would silently
+// disable the restore button.
+function applyParkDataState(data) {
+	if (data == null)
+		return;
+
+	parkedUrl = data.parkedUrl;
+	restoredFromStorage = data.restoredFromStorage === true;
+	isGrouped = data.isGrouped === true;
+	if (data.isTabMarkedForUnsuspend != null)
+		isTabMarkedForUnsuspend = data.isTabMarkedForUnsuspend;
+	if (data.tabIconStatusVisualize != null)
+		tabIconStatusVisualize = data.tabIconStatusVisualize;
+	if (data.tabIconOpacityChange != null)
+		tabIconOpacityChange = data.tabIconOpacityChange;
+	if (data.restoreEvent != null)
+		restoreEvent = data.restoreEvent;
+	if (data.reloadTabOnRestore != null)
+		reloadTabOnRestore = data.reloadTabOnRestore;
+	if (data.screenshotCssStyle != null)
+		applysSreenshotCssStyle(data.screenshotCssStyle);
+}
+
+function markFirstPaintDone() {
+	firstPaintDone = true;
+	refreshParkPage();
+}
+
+// Re-renders the already painted page from the current state (late screenshot or
+// late park data). No-op until the first paint happened, so it can be called
+// unconditionally from the late-answer handlers.
+function refreshParkPage() {
+	if (!firstPaintDone)
+		return;
+	if (screenState == null && !parkDataApplied)
+		return; // nothing that could change the picture
+
+	const data = globalParkData ?? <ParkPageDataBGResponse>{};
+	const screenImg = <HTMLImageElement>document.getElementById('screen');
+
+	// Drop the text-only mode of the previous frame: the screenshot may have
+	// arrived after the first paint.
+	document.body.classList.remove('no-screenshot');
+	screenImg.style.display = '';
+
+	// drawContent() nulls bgScreen at the end — restore it from screenState.
+	bgScreen = screenState != null ? screenState.scr : null;
+
+	drawContent(data);
+	createTitleAndIcon(true);
+}
+
+function applyLateParkData(data) {
+	if (data == null)
+		return;
+
+	if (isBgNotReady(data)) {
+		// The early listener did not reach tabManager within its budget: exactly
+		// one background retry. It never blocks the page — by now it is painted.
+		if (bgNotReadyRetryDone)
+			return;
+		bgNotReadyRetryDone = true;
+		setTimeout(() => {
+			chrome.runtime.sendMessage({ method: '[TS:dataForParkPage]', tabId, sessionId: searchParams.get('sessionId') })
+				.then((retry) => applyLateParkData(retry))
+				.catch(applyLateParkDataFailure);
+		}, BG_NOT_READY_RETRY_DELAY_MS);
+		return;
+	}
+
+	if (parkDataApplied)
+		return; // the in-budget path already applied this data
+
+	parkDataApplied = true;
+	globalParkData = data;
+	applyParkDataState(data);
+	refreshParkPage();
+}
+
+function applyLateParkDataFailure(e) {
+	console.error('late parkData request failed:', e);
 }
 
 function drawContent(parkData) {

@@ -11,6 +11,12 @@ const TS_SESSION_ID_KEY = 'TSSessionId';
 const TSSessionId = Date.now();
 let previousTSSessionId;
 
+// Issue #68 (cold start): how long the early message listener waits for the
+// service worker's settings-init chain to create `tabManager`. Short on purpose:
+// the park page paints a degraded frame meanwhile and retries the request in the
+// background, so a longer wait here would delay the answer without helping it.
+const EARLY_LISTENER_TABMANAGER_TIMEOUT_MS = 3000;
+
 
 // Globals
 const parkUrl = chrome.runtime.getURL('park.html');
@@ -245,6 +251,89 @@ function start() {
 	console.warn('* Starting...   ', new Date());
 	console.warn('********************************************************************************************************');
 
+	// Issue #68 (cold start): the real BGMessageListener is constructed only after
+	// the async settings-init chain (offscreen document + storage), which leaves a
+	// multi-second window right after a browser restart. A restored park.html that
+	// sends [TS:getScreen]/[TS:dataForParkPage] in that window gets
+	// "Receiving end does not exist" and falls back to text-only mode for good.
+	//
+	// Register this listener SYNCHRONOUSLY in the service worker's first turn — the
+	// message that woke the worker must find a listener during the same evaluation.
+	// It answers only the two park-page requests and removes itself as soon as the
+	// real BGMessageListener exists (see prepare() below).
+	//
+	//   - [TS:getScreen] needs only the static ScreenshotController → answered at once.
+	//   - [TS:dataForParkPage] needs the global `tabManager` (assigned in the
+	//     settings-init chain, ~2.6 s). It waits for it, but only briefly: when the
+	//     budget is spent the answer is `{error:'bgNotReady'}`, and park.ts retries
+	//     in the background without blocking its own first paint.
+	// Every other message passes through untouched.
+	let earlyTabManagerPromise: Promise<TabManager | null> | null = null;
+	let earlyListenerRemoved = false;
+
+	const waitForTabManager = (): Promise<TabManager | null> => {
+		if (tabManager != null)
+			return Promise.resolve(tabManager);
+		if (earlyTabManagerPromise != null)
+			return earlyTabManagerPromise;
+
+		earlyTabManagerPromise = new Promise<TabManager | null>((resolve) => {
+			const deadline = Date.now() + EARLY_LISTENER_TABMANAGER_TIMEOUT_MS;
+			const poll = () => {
+				if (tabManager != null) {
+					resolve(tabManager);
+					return;
+				}
+				if (earlyListenerRemoved || Date.now() > deadline) {
+					// Not ready within the budget (and not cached), so a background
+					// retry starts a fresh, equally short wait.
+					earlyTabManagerPromise = null;
+					resolve(null);
+					return;
+				}
+				setTimeout(poll, 50);
+			};
+			poll();
+		});
+		return earlyTabManagerPromise;
+	};
+
+	// Once the real BGMessageListener is constructed its own listener answers these
+	// requests — remove this one so a message is handled only once.
+	const removeEarlyMessageListener = () => {
+		if (earlyListenerRemoved)
+			return;
+		earlyListenerRemoved = true;
+		earlyTabManagerPromise = null;
+		chrome.runtime.onMessage.removeListener(earlyMessageListener);
+	};
+
+	const earlyMessageListener = (request: any, sender: chrome.runtime.MessageSender, sendResponse: (response?: any) => void) => {
+		if (request == null || typeof request !== 'object')
+			return false; // h2c screenshot strings and everything else — real listener
+		if (request.method === '[TS:getScreen]')
+			return handleGetScreenRequest(request, sendResponse);
+		if (request.method === '[TS:dataForParkPage]') {
+			void waitForTabManager().then((tm) => {
+				if (tm != null) {
+					handleDataForParkPageRequest(tm, request, sender, sendResponse);
+					return;
+				}
+				// Distinguishable from real park data: park.ts treats `error` as
+				// "BG not ready" and retries in the background instead of rendering
+				// an empty deployment as if nothing were parked at all.
+				console.warn('[early listener] tabManager not ready — answering bgNotReady');
+				sendResponse({ error: 'bgNotReady' });
+			}).catch((e) => {
+				console.error('[early listener] park page request failed:', e);
+				sendResponse({ error: 'bgNotReady' });
+			});
+			return true; // async sendResponse
+		}
+		return false; // not handled here — the real listener (or nothing) processes it
+	};
+	chrome.runtime.onMessage.addListener(earlyMessageListener);
+
 	trackErrors('background', false);
 
 	startedAt = new Date().getTime();
@@ -300,6 +389,9 @@ function start() {
 				ignoreList = new IgnoreList();
 				// eslint-disable-next-line @typescript-eslint/no-unused-vars
 				bgMessageListener = new BGMessageListener(tabManager);
+				// Issue #68 cold start: the real listener now owns the park-page
+				// requests — stop handling them twice (see the early listener above).
+				removeEarlyMessageListener();
 
 				setTimeout(() => void trackView('TS started', { version: chrome.runtime.getManifest().version }), 5000);
 

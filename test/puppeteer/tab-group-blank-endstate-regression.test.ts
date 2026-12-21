@@ -150,7 +150,7 @@ async function main(): Promise<void> {
     //   - originRefId = undefined (link to origin snapshot broken)
     //   - tab is discarded
     // The live park.html URL still carries the original URL in its `url=` param,
-    // which is exactly what the BGMessageListener fallback uses to recover.
+    // which is exactly what the buildParkPageData fallback uses to recover.
     await evalInSW(browser, `(async () => {
       const infos = tabManager.tabInfos;
       const liveInfo = infos[${liveId}];
@@ -190,7 +190,7 @@ async function main(): Promise<void> {
       'broken state must have null parkedUrl (precondition for the fallback path)',
     );
 
-    runner.section('Phase D — Verify BGMessageListener.buildParkPageData recovers via fallback');
+    runner.section('Phase D — Verify TabManager.buildParkPageData recovers via fallback');
 
     const sessionId = await evalInSW<string>(browser, `parseUrlParam(${JSON.stringify(liveParkUrl)}, 'sessionId')`);
     const bgResponse = await evalInSW<{
@@ -202,7 +202,7 @@ async function main(): Promise<void> {
         // Mirrors the real [TS:dataForParkPage] flow where chrome.runtime always
         // provides sender.tab: the live parked tab whose URL still carries the
         // original URL in its query string (the Level-2 fallback source).
-        const response = await bgMessageListener.buildParkPageData(${liveId}, ${JSON.stringify(sessionId ?? '')}, { url: ${JSON.stringify(liveParkUrl)} });
+        const response = await tabManager.buildParkPageData(${liveId}, ${JSON.stringify(sessionId ?? '')}, { url: ${JSON.stringify(liveParkUrl)} });
         return {
           parkedUrl: response?.parkedUrl ?? null,
           tabInfo: response?.tabInfo ?? null,
@@ -212,19 +212,19 @@ async function main(): Promise<void> {
       }
     })()`);
 
-    log(`  BGMessageListener response: parkedUrl=${bgResponse.parkedUrl ? bgResponse.parkedUrl.slice(0, 60) : bgResponse.parkedUrl}, tabInfo.parkedUrl=${bgResponse.tabInfo?.parkedUrl ? bgResponse.tabInfo.parkedUrl.slice(0, 60) : bgResponse.tabInfo?.parkedUrl}, error=${bgResponse.error}`);
+    log(`  TabManager response: parkedUrl=${bgResponse.parkedUrl ? bgResponse.parkedUrl.slice(0, 60) : bgResponse.parkedUrl}, tabInfo.parkedUrl=${bgResponse.tabInfo?.parkedUrl ? bgResponse.tabInfo.parkedUrl.slice(0, 60) : bgResponse.tabInfo?.parkedUrl}, error=${bgResponse.error}`);
 
     runner.assert(
       !bgResponse.error,
-      `BGMessageListener.buildParkPageData must not throw (got error: ${bgResponse.error})`,
+      `TabManager.buildParkPageData must not throw (got error: ${bgResponse.error})`,
     );
     runner.assert(
       bgResponse.parkedUrl === targetUrl || bgResponse.parkedUrl?.startsWith(targetUrl),
-      `BGMessageListener must recover parkedUrl from live park.html URL (expected ${targetUrl}, got ${bgResponse.parkedUrl})`,
+      `TabManager must recover parkedUrl from live park.html URL (expected ${targetUrl}, got ${bgResponse.parkedUrl})`,
     );
     runner.assert(
       bgResponse.tabInfo != null,
-      'BGMessageListener must return a tabInfo object',
+      'TabManager must return a tabInfo object',
     );
 
     runner.section('Phase E — Discard and activate the broken tab');

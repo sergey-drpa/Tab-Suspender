@@ -17,6 +17,33 @@ interface ParkPageDataBGResponse {
 	isGrouped: boolean;
 }
 
+// Issue #68 (cold start): park-page request handlers as free functions so the
+// EARLY message listener in background.ts (registered in the SW's first turn,
+// long before the async settings-init chain completes) can answer them while
+// the real BGMessageListener is not constructed yet. Without this a restored
+// park.html right after a browser restart gets "Receiving end does not exist"
+// and falls back to text-only mode (screenshot lost until manual reload).
+
+function handleGetScreenRequest(request: any, sendResponse: (response?: any) => void): boolean {
+	void ScreenshotController.getScreen(request.tabId, request.sessionId, (scr, pixRat) => {
+		sendResponse({ scr, pixRat });
+	});
+	return true; // For async sendResponse()
+}
+
+function handleDataForParkPageRequest(tabManager: TabManager, request: any, sender: chrome.runtime.MessageSender, sendResponse: (response?: any) => void): boolean {
+	void (async () => {
+		try {
+			const response = await tabManager.buildParkPageData(request.tabId, request.sessionId, sender.tab);
+			sendResponse(response);
+		} catch (e) {
+			sendResponse({});
+			console.error(`[TS:dataForParkPage]: TabId: ${request.tabId}`, e, sender.tab);
+		}
+	})();
+	return true; // For async sendResponse()
+}
+
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 class BGMessageListener {
 
@@ -41,21 +68,9 @@ class BGMessageListener {
 
 				void ScreenshotController.addScreen(sender.tab.id, request, 1/*TabCapture.lastWindowDevicePixelRatio[sender.tab.windowId]*/);
 			} else if (request.method === '[TS:getScreen]') {
-				void ScreenshotController.getScreen(request.tabId, request.sessionId, (scr, pixRat) => {
-					sendResponse({ scr, pixRat });
-				});
-				return true; // For async sendResponse()
+				return handleGetScreenRequest(request, sendResponse);
 			} else if (request.method === '[TS:dataForParkPage]') {
-				void (async () => {
-					try {
-						const response = await self.buildParkPageData(request.tabId, request.sessionId, sender.tab);
-						sendResponse(response);
-					} catch (e) {
-						sendResponse({});
-						console.error(`[TS:dataForParkPage]: TabId: ${request.tabId}`, e, sender.tab);
-					}
-				})();
-				return true; // For async sendResponse()
+				return handleDataForParkPageRequest(self.tabManager, request, sender, sendResponse);
 			} else if (request.method === '[TS:fetchFavicon]') {
 				// Validate sender.tab.id before calling chrome.tabs.get()
 				// Chrome API requires tabId >= 0
@@ -430,68 +445,5 @@ class BGMessageListener {
 			console.log("Received message from " + sender + ": ", request);
 			sendResponse({tabId: sender.tab.id});
 		});
-	}
-
-	async buildParkPageData(tabId: number, sessionId: string, senderTab?: chrome.tabs.Tab): Promise<ParkPageDataBGResponse> {
-		const tabInfo = tabManager.findReplacedTabById(tabId);
-		let parkedUrl: string | null = null;
-		let tabInfoObject: ITabInfo | null = null;
-		let restoredFromStorage = false;
-
-		if (tabInfo != null) {
-			if (typeof tabInfo.toObject === 'function') {
-				tabInfoObject = tabInfo.toObject();
-			} else {
-				// Plain object fallback (e.g. after structuredClone corruption)
-				tabInfoObject = tabInfo as unknown as ITabInfo;
-			}
-			parkedUrl = tabInfo.parkedUrl ?? (tabInfoObject as ITabInfo).parkedUrl ?? null;
-			restoredFromStorage = tabInfo.restoredFromStorage === true;
-		}
-
-		// Issue #4: senderTab is the live tab that sent the message. It already
-		// carries the live URL (park.html?...) and groupId — no extra chrome.tabs
-		// call needed. This matters for restore-modes stability: an extra
-		// chrome.tabs.query({}) here delayed parkData delivery enough to make
-		// the restore-modes E2E test flaky when tab.status='loading'.
-		const liveParkHtmlUrl = senderTab?.url != null
-			? TabManager.getParameterByName('url', senderTab.url)
-			: null;
-		const isGrouped = senderTab != null && senderTab.groupId != null && senderTab.groupId > 0;
-
-		// Issue #4: if the persisted TabInfo lost its parkedUrl, recover it from
-		// the live park.html URL that still carries the original URL in its query.
-		if (TabManager.isInvalidRestoreUrl(parkedUrl)) {
-			const fallbackUrl = liveParkHtmlUrl;
-			if (fallbackUrl != null && !TabManager.isInvalidRestoreUrl(fallbackUrl)) {
-				parkedUrl = fallbackUrl;
-				if (tabInfoObject == null) {
-					const minimalTabInfo = new TabInfo(<chrome.tabs.Tab>{ id: tabId, url: fallbackUrl });
-					minimalTabInfo.parkedUrl = fallbackUrl;
-					minimalTabInfo.parked = true;
-					tabInfoObject = minimalTabInfo.toObject();
-				} else {
-					tabInfoObject.parkedUrl = fallbackUrl;
-				}
-			}
-		}
-
-		return {
-			startDiscarded: await getStartDiscarted(),
-			startAt: await getStartedAt(),
-			isFirstTimeTabDiscard: isFirstTimeTabDiscard(tabId),
-			parkedUrl: parkedUrl,
-			tabInfo: tabInfoObject,
-			isTabMarkedForUnsuspend: isTabMarkedForUnsuspend(tabId, sessionId, { remove: true }),
-			reloadTabOnRestore: await getReloadTabOnRestore(),
-			tabIconStatusVisualize: await getTabIconStatusVisualize(),
-			tabIconOpacityChange: await getTabIconOpacityChange(),
-			screenshotCssStyle: await getScreenshotCssStyle(),
-			restoreEvent: await getRestoreEvent(),
-			parkBgColor: await getParkBgColor(),
-			restoreButtonView: await getRestoreButtonView(),
-			restoredFromStorage: restoredFromStorage,
-			isGrouped: isGrouped,
-		};
 	}
 }

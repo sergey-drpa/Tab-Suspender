@@ -77,6 +77,7 @@
 | 4.9 | Favicon capture retried up to 2 times (100 ms) when `favIconUrl` is empty | P2 | Unit | ✅ | `TabObserver.FaviconRetry.test.ts` |
 | 4.10 | Screenshot NOT captured during Ctrl+Click suspension | P2 | Unit | ✅ | `CtrlClickSuspend.test.ts` |
 | 4.11 | Screenshot quality setting is forwarded to `captureVisibleTab` (10% vs 100%) | P3 | Unit | ✅ | `TabCapture.test.ts` |
+| 4.14 | Cold start: a restored `park.html` is answered before the async settings-init chain completes (early BG listener registered in the SW's first turn; it removes itself once the real `BGMessageListener` exists). The park page is painted non-blocking: first paint ≤ 3 s, and a late `{ error: 'bgNotReady' }` answer triggers ONE background retry that upgrades the already painted page instead of blocking it | P0 | E2E | ✅ | `cold-start-park-page.test.ts`; Issue #68 — text-only after restart is a hard failure, and the page must never wait longer than its first-paint budget |
 
 ---
 
@@ -94,8 +95,8 @@
 | 5.8 | Restore only the current tab in a group (not the whole group) | P2 | Unit | ✅ | `UnsuspendCurrentTabInGroup.test.ts` |
 | 5.9 | Tab group fix on browser session restore | P2 | Unit | ✅ | `GroupRestoreFix.test.ts` |
 | 5.10 | Collapsed grouped tabs stay parked after browser restart | P2 | E2E | ✅ | `tab-group-session-restore.test.ts` + collapsed, autoRestore, race variants; fixed `TabManager.loadTabInfos()` to preserve live reconstructed `parked`/`parkedUrl` against stale persisted snapshot |
-| 5.11 | Grouped parked tab with `TabInfo.parkedUrl=null` after double ID replacement — restore does not navigate to blank/new-tab | P0 | E2E | ✅ | `tab-group-blank-endstate-regression.test.ts`; Issue #4 fix: `BGMessageListener.buildParkPageData` recovers `parkedUrl` from the live `park.html?url=` query when the persisted `TabInfo.parkedUrl` is null/blank; `TabManager.onTabReplaceDetected` preserves `TabInfo` class instance (replaces `structuredClone` with `TabInfo.fromObject`), repairs stale `parkedUrl` from the live park.html URL, and `unsuspendTab`/`park.ts goBack()` validate restore URL via `isInvalidRestoreUrl` with fallbacks |
-| 5.12 | After session restore, clicking/hovering restore on a grouped parked tab with broken `TabInfo.parkedUrl=null` navigates to the ORIGINAL url — not back to `park.html`, not to `about:blank` | P0 | E2E | ✅ | `tab-group-blank-url-revert.test.ts`; Issue #4 fix: `park.ts goBack()` only uses `historyFallback` (`history.go(-1)`) when `restoredFromStorage === false` — post-restart bfcache is gone so `history.go(-1)` lands on `about:blank`; the `restoredFromStorage` flag on `TabInfo` (set in `loadTabInfos`) signals this. `BGMessageListener.buildParkPageData` forwards `restoredFromStorage` and recovers `parkedUrl` from the live `park.html?url=` query when persisted `TabInfo.parkedUrl` is null. |
+| 5.11 | Grouped parked tab with `TabInfo.parkedUrl=null` after double ID replacement — restore does not navigate to blank/new-tab | P0 | E2E | ✅ | `tab-group-blank-endstate-regression.test.ts`; Issue #4 fix: `TabManager.buildParkPageData` recovers `parkedUrl` from the live `park.html?url=` query when the persisted `TabInfo.parkedUrl` is null/blank; `TabManager.onTabReplaceDetected` preserves `TabInfo` class instance (replaces `structuredClone` with `TabInfo.fromObject`), repairs stale `parkedUrl` from the live park.html URL, and `unsuspendTab`/`park.ts goBack()` validate restore URL via `isInvalidRestoreUrl` with fallbacks |
+| 5.12 | After session restore, clicking/hovering restore on a grouped parked tab with broken `TabInfo.parkedUrl=null` navigates to the ORIGINAL url — not back to `park.html`, not to `about:blank` | P0 | E2E | ✅ | `tab-group-blank-url-revert.test.ts`; Issue #4 fix: `park.ts goBack()` only uses `historyFallback` (`history.go(-1)`) when `restoredFromStorage === false` — post-restart bfcache is gone so `history.go(-1)` lands on `about:blank`; the `restoredFromStorage` flag on `TabInfo` (set in `loadTabInfos`) signals this. `TabManager.buildParkPageData` forwards `restoredFromStorage` and recovers `parkedUrl` from the live `park.html?url=` query when persisted `TabInfo.parkedUrl` is null. |
 | 5.13 | After browser restart, grouped parked tabs whose URL was replaced with `about:blank` by Chrome session restore (BEFORE the service worker started) are recovered to `park.html?url=ORIGINAL_URL` | P0 | E2E | ✅ | `tab-group-restart-blank-recovery.test.ts`; Issue #4 fix: `TabManager.recoverBlankParkedTabsOnStartup()` runs after `loadTabInfos()` — scans all live tabs, walks the `newRefId` chain from each persisted `parked=true` TabInfo to find the live tab, and reverts any blank grouped parked tab back to `park.html?tabId=...&url=ORIGINAL_URL`. This catches the URL replacement that the `tabs.onUpdated` listener missed (because it happened before the SW started). The test does a REAL browser restart with `--restore-last-session`, then simulates the Chrome URL replacement and verifies the recovery function reverts it. |
 
 ---
@@ -288,12 +289,14 @@ Remaining ❌ cases cannot be covered for the following reasons:
 | `tab-group-session-restore-collapsed.test.ts` | 5.10 (collapsed groups variant) | ✅ |
 | `tab-group-session-restore-autorestore.test.ts` | 5.10 (autoRestoreTab/reloadTabOnRestore variant) | ✅ |
 | `tab-group-session-restore-race.test.ts` | 5.10 (activation race probe) | ✅ |
+| `cold-start-park-page.test.ts` | 4.14 | ✅ |
 
 ## Jest unit tests (files)
 
 | File | Covers | Status |
 |------|--------|--------|
 | `CtrlClickSuspend.test.ts` | 10.1, 10.2, 10.3, 4.10 | ✅ |
+| `ScreenshotController.test.ts` | 4.7, 12.2 | ✅ |
 | `TabCapture.test.ts` | 14.1, 14.2, 14.3, 14.4, 4.11 | ✅ |
 | `TabObserver.AutoSuspension.test.ts` | 1.2, 1.3, 1.4, 1.6, 1.7, 1.9, 1.10, 1.11, 1.12 | ✅ |
 | `TabObserver.Battery.test.ts` | 7.1, 7.2, 7.3, 7.4 | ✅ |

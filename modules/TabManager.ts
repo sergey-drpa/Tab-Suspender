@@ -1235,6 +1235,77 @@ class TabManager {
 							return windows[i].tabs[j];
 		return null;
 	}
+
+	/**
+	 * Issue #68 (cold start): moved here from BGMessageListener so the EARLY
+	 * message listener in background.ts (registered in the SW's first turn,
+	 * before the async settings-init chain constructs BGMessageListener) can
+	 * answer [TS:dataForParkPage] for a restored park.html. The free functions
+	 * it calls (getStartDiscarted, isTabMarkedForUnsuspend, ...) are globals
+	 * shared through importScripts — they resolve at call time.
+	 */
+	async buildParkPageData(tabId: number, sessionId: string, senderTab?: chrome.tabs.Tab): Promise<ParkPageDataBGResponse> {
+		const tabInfo = this.findReplacedTabById(tabId);
+		let parkedUrl: string | null = null;
+		let tabInfoObject: ITabInfo | null = null;
+		let restoredFromStorage = false;
+
+		if (tabInfo != null) {
+			if (typeof tabInfo.toObject === 'function') {
+				tabInfoObject = tabInfo.toObject();
+			} else {
+				// Plain object fallback (e.g. after structuredClone corruption)
+				tabInfoObject = tabInfo as unknown as ITabInfo;
+			}
+			parkedUrl = tabInfo.parkedUrl ?? (tabInfoObject as ITabInfo).parkedUrl ?? null;
+			restoredFromStorage = tabInfo.restoredFromStorage === true;
+		}
+
+		// Issue #4: senderTab is the live tab that sent the message. It already
+		// carries the live URL (park.html?...) and groupId — no extra chrome.tabs
+		// call needed. This matters for restore-modes stability: an extra
+		// chrome.tabs.query({}) here delayed parkData delivery enough to make
+		// the restore-modes E2E test flaky when tab.status='loading'.
+		const liveParkHtmlUrl = senderTab?.url != null
+			? TabManager.getParameterByName('url', senderTab.url)
+			: null;
+		const isGrouped = senderTab != null && senderTab.groupId != null && senderTab.groupId > 0;
+
+		// Issue #4: if the persisted TabInfo lost its parkedUrl, recover it from
+		// the live park.html URL that still carries the original URL in its query.
+		if (TabManager.isInvalidRestoreUrl(parkedUrl)) {
+			const fallbackUrl = liveParkHtmlUrl;
+			if (fallbackUrl != null && !TabManager.isInvalidRestoreUrl(fallbackUrl)) {
+				parkedUrl = fallbackUrl;
+				if (tabInfoObject == null) {
+					const minimalTabInfo = new TabInfo(<chrome.tabs.Tab>{ id: tabId, url: fallbackUrl });
+					minimalTabInfo.parkedUrl = fallbackUrl;
+					minimalTabInfo.parked = true;
+					tabInfoObject = minimalTabInfo.toObject();
+				} else {
+					tabInfoObject.parkedUrl = fallbackUrl;
+				}
+			}
+		}
+
+		return {
+			startDiscarded: await getStartDiscarted(),
+			startAt: await getStartedAt(),
+			isFirstTimeTabDiscard: isFirstTimeTabDiscard(tabId),
+			parkedUrl: parkedUrl,
+			tabInfo: tabInfoObject,
+			isTabMarkedForUnsuspend: isTabMarkedForUnsuspend(tabId, sessionId, { remove: true }),
+			reloadTabOnRestore: await getReloadTabOnRestore(),
+			tabIconStatusVisualize: await getTabIconStatusVisualize(),
+			tabIconOpacityChange: await getTabIconOpacityChange(),
+			screenshotCssStyle: await getScreenshotCssStyle(),
+			restoreEvent: await getRestoreEvent(),
+			parkBgColor: await getParkBgColor(),
+			restoreButtonView: await getRestoreButtonView(),
+			restoredFromStorage: restoredFromStorage,
+			isGrouped: isGrouped,
+		};
+	}
 }
 
 if (typeof module != 'undefined')

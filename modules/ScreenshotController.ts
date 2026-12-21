@@ -39,13 +39,19 @@ class ScreenshotController {
 		if (debugScreenCache)
 			console.log('getScreen called for tabId: ' + id, Date.now());
 
-		// Check if screenshots are disabled
-		if (!(await settings.get('screenshotsEnabled'))) {
-			callback(null); // Return null when screenshots are disabled
-			return;
+		// Issue #68 (cold start): getScreen can now be invoked by the early
+		// listener before the settings-init chain assigns the `settings` global.
+		// Guard instead of throwing: assume screenshots are enabled until the
+		// settings store is ready (a screenshot wrongly shown is recoverable by
+		// the next capture; a thrown TypeError here means no response at all).
+		if (typeof settings !== 'undefined' && settings != null) {
+			if (!(await settings.get('screenshotsEnabled'))) {
+				callback(null); // Return null when screenshots are disabled
+				return;
+			}
 		}
 
-		if (database.isInitialized() != true) {
+		if (database == null || database.isInitialized() != true) {
 			if (retryCount >= MAX_RETRIES) {
 				console.error('getScreen DB initialization failed after max retries for tabId:', id);
 				callback(null);
