@@ -95,10 +95,15 @@ if (debugPerformance)
 
 // Fix for Issue #27: Utility function for Promise with timeout
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+	// Track settlement so the timeout warn below is only printed when the
+	// fallback ACTUALLY won the race — a warn after a successful answer makes
+	// real timeouts indistinguishable from noise in the logs.
+	let settled = false;
+	void promise.then(() => { settled = true; }, () => { settled = true; });
 	return Promise.race([
 		promise,
 		new Promise<T>((resolve) => setTimeout(() => {
-			if (DEBUG)
+			if (DEBUG && !settled)
 				console.warn(`Promise timed out after ${ms}ms, using fallback`);
 			resolve(fallback);
 		}, ms))
@@ -122,10 +127,12 @@ try {
 	// Fix for Issue #27: 2.5-second budget for the FIRST paint (unchanged).
 	screenPromise = withTimeout(getScreenRequest, SCREEN_FIRST_PAINT_TIMEOUT_MS, { scr: null, pixRat: null });
 
-	// A screenshot that arrives after the first paint is still applied below —
-	// otherwise it was lost until a manual page reload.
+	// A screenshot that arrives AFTER the first paint must still be applied —
+	// otherwise it was lost until a manual page reload. If it arrived earlier,
+	// continueCheck's drawContent already covers it: refreshing here would run
+	// drawContent twice and restart the (deferred) JPEG decode of a hidden tab.
 	void getScreenRequest.then((res) => {
-		if (applyScreenState(res))
+		if (applyScreenState(res) && firstPaintDone)
 			refreshParkPage();
 	}).catch(console.error);
 
@@ -611,8 +618,13 @@ function applyParkDataState(data) {
 }
 
 function markFirstPaintDone() {
+	// Flag only — no redraw here. At first-paint time the frame already reflects
+	// the current state (drawContent just ran with the applied screen). Calling
+	// refreshParkPage() from here used to run drawContent a SECOND time, which
+	// re-assigns img.src (same dataURL) and restarts the JPEG decode. In a hidden
+	// tab the decode is deferred, so the user paid it when SWITCHING to the
+	// parked tab — up to ~1 s of blank park page before the picture appeared.
 	firstPaintDone = true;
-	refreshParkPage();
 }
 
 // Re-renders the already painted page from the current state (late screenshot or
@@ -705,9 +717,14 @@ function drawContent(parkData) {
 		document.getElementById('nativeUrl').classList.add('visible');
 
 		screenImg.onerror(null);
-	} else
+	// @ts-expect-error HTMLElement lacks .src in the DOM lib typing used here
+	} else if (screenImg.src !== bgScreen) {
+		// Issue #68 perf: re-assigning the same dataURL restarts the image load and
+		// its JPEG decode — in a hidden tab the decode is deferred to the first
+		// visible frame, which the user then sees as a blank park page on switch.
 		// @ts-expect-error
 		screenImg.src = bgScreen;
+	}
 
 	/* TODO: add dynamic restoreImg resize */
 
