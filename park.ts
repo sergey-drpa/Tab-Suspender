@@ -9,6 +9,8 @@ void (async ()=>{
 // eslint-disable-next-line no-redeclare
 const DEBUG = true;
 const debugPerformance = true;
+// Restoring hundreds of tabs takes much longer than a few seconds
+const START_DISCARD_WINDOW_MS = 120000;
 
 if (debugPerformance) {
 	console.log('Compiled inside: ', Date.now());
@@ -36,6 +38,8 @@ let restoredFromStorage = false;
 let isGrouped = false;
 let screenPromise;
 let faviconDrawed;
+let resolveFaviconReady: () => void;
+const faviconReady = new Promise<void>((resolve) => { resolveFaviconReady = resolve; });
 let globalParkData: ParkPageDataBGResponse;
 
 const url: URL = new URL(window.location.href);
@@ -113,26 +117,31 @@ try {
 				}
 
 				if (parkData.startDiscarded == true) {
-					if ((Date.now() - parkData.startAt) < 15000) {
+					if ((Date.now() - parkData.startAt) < START_DISCARD_WINDOW_MS) {
 						if(DEBUG) {
-							console.log('(new Date().getTime() - bgpage.getStartedAt()) < 15000: ', (Date.now() - parkData.startAt) < 15000);
+							console.log('Inside of start discard window: ', Date.now() - parkData.startAt);
 						}
-						if (parkData.isFirstTimeTabDiscard) {
+						if (parkData.isFirstTimeTabDiscard && !parkData.isTabMarkedForUnsuspend && isSuspendedBeforeStartup(parkData.startAt)) {
 							if(DEBUG) {
 								console.log('bgpage.isFirstTimeTabDiscard(tabId): ', parkData.isFirstTimeTabDiscard);
 							}
-							// Fix for Issue #27: Use chrome.tabs.query instead of deprecated chrome.tabs.getCurrent()
-							chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-								const tab = tabs[0];
-								if (!tab || tab.active === false) {
-									if(DEBUG) {
-										console.log('tab.active: ', tab?.active);
-									}
-									window.stop();
-									chrome.runtime.sendMessage({ 'method': '[AutomaticTabCleaner:DiscardTab]' }).catch(console.error);
-									return;
-								} else
+							// Must check THIS tab: a query for the active tab never returns a background one.
+							chrome.tabs.getCurrent().then(async (tab) => {
+								if (tab == null || tab.active !== false) {
 									continueCheck();
+									return;
+								}
+								if(DEBUG)
+									console.log('Background tab on startup, discarding itself');
+								// Let the tab icon settle first, a tab discarded without it has to be reloaded later
+								await withTimeout(faviconReady, 1000, undefined);
+								await new Promise((r) => setTimeout(r, 300));
+								await chrome.runtime.sendMessage({ 'method': '[AutomaticTabCleaner:DiscardTab]' }).catch(console.error);
+								// Still alive (activated meanwhile, Vivaldi, split view..) - render normally
+								setTimeout(continueCheck, 1500);
+							}).catch((e) => {
+								console.error(e);
+								continueCheck();
 							});
 						} else
 							continueCheck();
@@ -236,6 +245,13 @@ try {
 		setTimeout(drawContent, 0);
 		setTimeout(continueStart, 0);
 	});
+}
+
+// The sessionId of a park page is the start time of the service worker which suspended it.
+// Tabs suspended in the current session must stay loaded: discarding drops their bfcache.
+function isSuspendedBeforeStartup(startAt: number): boolean {
+	const suspendedInSession = parseInt(searchParams.get('sessionId'));
+	return !isNaN(suspendedInSession) && suspendedInSession + 5000 < startAt;
 }
 
 function applysUserDisplayHeight(height) {
@@ -403,6 +419,7 @@ function createTitleAndIcon(force?) {
 				link.id = 'faviconLink';
 				document.getElementsByTagName('head')[0].appendChild(link);
 			}
+			resolveFaviconReady();
 
 			// Update page favicon element if in no-screenshot mode
 			const faviconElement = document.getElementById('favicon');
