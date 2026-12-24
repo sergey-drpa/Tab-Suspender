@@ -10,6 +10,11 @@ void (async ()=>{
 const DEBUG = true;
 const debugPerformance = true;
 
+// Absolute origin of this page's life. Every stamp below is also absolute, so
+// the park page line up with the service-worker marks (ScreenshotController.trace)
+// in ONE list.
+const t0Page = Date.now();
+
 // Issue #68 (cold start): first-paint budgets. The screen budget is the Issue #27
 // timeout (unchanged); park data gets a slightly longer one, and if it misses, the
 // page paints degraded (text-only) and upgrades itself when the answer arrives.
@@ -21,6 +26,33 @@ if (debugPerformance) {
 	console.log('Compiled inside: ', Date.now());
 	console.time('Load time...');
 }
+
+// ── Late-path timeline (Issue #68 perf) ──────────────────────────────────────
+// Answers "why is the picture late": every phase the page goes through (both
+// requests sent, both answers received, first paint, src assignment, image
+// load) is stamped with an ABSOLUTE Date.now() and kept in window.__tsParkTimeline
+// so the puppeteer probe can merge it with the service-worker timeline. Bounded
+// so a long-lived park page cannot grow it.
+const parkTimeline: Array<Record<string, unknown>> = [];
+// Console echo is OPT-IN: the puppeteer probe sets window.__tsTracePark before
+// the page's script runs, so its log keeps showing the park phase stamps.
+// Production keeps only the in-memory timeline — no new console lines appear
+// on a parked tab. (SW-side marks are gated the same way by __tsTraceScreen.)
+const traceConsole = (window as any).__tsTracePark === true;
+// Upper bound for this page's timeline ring buffer, one entry per mark.
+const PARK_TIMELINE_MAX = 400;
+function tlog(mark: string, extra?: Record<string, unknown>) {
+	const at = Date.now();
+	const entry: Record<string, unknown> = { mark: mark, at: at, rel: at - t0Page, ...(extra ?? {}) };
+	if (parkTimeline.length >= PARK_TIMELINE_MAX)
+		parkTimeline.shift();
+	parkTimeline.push(entry);
+	if (traceConsole)
+		console.log(`[PARK +${at - t0Page}ms] ${mark}${extra != null ? ' ' + JSON.stringify(extra) : ''}`);
+}
+// @ts-expect-error probe-only global
+window.__tsParkTimeline = parkTimeline;
+tlog('page:script-start');
 
 //const urlParamChache = {};
 let backProcessed = false;
@@ -93,22 +125,11 @@ window.domLoadedPromise = new Promise<void>((resolve) => {
 if (debugPerformance)
 	console.log('getBackgroundPage: ', Date.now());
 
-// Fix for Issue #27: Utility function for Promise with timeout
-function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
-	// Track settlement so the timeout warn below is only printed when the
-	// fallback ACTUALLY won the race — a warn after a successful answer makes
-	// real timeouts indistinguishable from noise in the logs.
-	let settled = false;
-	void promise.then(() => { settled = true; }, () => { settled = true; });
-	return Promise.race([
-		promise,
-		new Promise<T>((resolve) => setTimeout(() => {
-			if (DEBUG && !settled)
-				console.warn(`Promise timed out after ${ms}ms, using fallback`);
-			resolve(fallback);
-		}, ms))
-	]);
-}
+// Fix for Issue #27: `withTimeout` lives at the TOP LEVEL of this file (see the
+// bottom, next to isRestoreMessageMatch) so unit tests can require() the REAL
+// implementation instead of keeping a duplicated copy. Its diagnostics sinks are
+// passed per call: a top-level function cannot see this bootstrap's debug flag
+// or its timeline.
 
 try {
 
@@ -122,28 +143,38 @@ try {
 	// settings-init chain answered — and then degraded to text-only for good.
 	const sessionIdParam = searchParams.get('sessionId');
 	const getScreenRequest = chrome.runtime.sendMessage({ method: '[TS:getScreen]', tabId, sessionId: sessionIdParam });
+	tlog('send:getScreen');
 	const parkDataRequest = chrome.runtime.sendMessage({ method: '[TS:dataForParkPage]', tabId, sessionId: sessionIdParam });
+	tlog('send:parkData');
 
 	// Fix for Issue #27: 2.5-second budget for the FIRST paint (unchanged).
-	screenPromise = withTimeout(getScreenRequest, SCREEN_FIRST_PAINT_TIMEOUT_MS, { scr: null, pixRat: null });
+	screenPromise = withTimeout(getScreenRequest, SCREEN_FIRST_PAINT_TIMEOUT_MS, { scr: null, pixRat: null }, 'getScreen', { debug: DEBUG, log: tlog });
 
 	// A screenshot that arrives AFTER the first paint must still be applied —
 	// otherwise it was lost until a manual page reload. If it arrived earlier,
 	// continueCheck's drawContent already covers it: refreshing here would run
 	// drawContent twice and restart the (deferred) JPEG decode of a hidden tab.
 	void getScreenRequest.then((res) => {
+		tlog('recv:getScreen', {
+			bytes: res != null && res.scr != null ? res.scr.length : 0,
+			pixRat: res != null ? res.pixRat : null,
+			zoom: res != null ? res.zoomFactor : null,
+		});
 		if (applyScreenState(res) && firstPaintDone)
 			refreshParkPage();
 	}).catch(console.error);
 
 	let parkData: ParkPageDataBGResponse = null;
+	const tParkData = Date.now();
 	try {
-		parkData = await withTimeout(parkDataRequest, PARK_DATA_FIRST_PAINT_TIMEOUT_MS, null);
+		parkData = await withTimeout(parkDataRequest, PARK_DATA_FIRST_PAINT_TIMEOUT_MS, null, 'parkData', { debug: DEBUG, log: tlog });
 	} catch (e) {
+		tlog('recv:parkData:error', { ms: Date.now() - tParkData, err: String(e) });
 		console.error('parkData request failed:', e);
 	}
 
 	const parkDataIsLate = parkData == null || isBgNotReady(parkData);
+	tlog('recv:parkData', { ms: Date.now() - tParkData, late: parkDataIsLate, bgNotReady: isBgNotReady(parkData) });
 	if (parkDataIsLate) {
 		console.warn(`parkData unavailable within ${PARK_DATA_FIRST_PAINT_TIMEOUT_MS} ms — painting degraded page, late answer upgrades it`);
 		parkData = <ParkPageDataBGResponse>{};
@@ -205,6 +236,7 @@ try {
 
 			/* CHECK IF TAB MARKED FOR UNSUSPEND */
 			function continueCheck() {
+				tlog('continueCheck:start');
 				if (debugPerformance)
 					console.log('Continue Check: ', Date.now());
 
@@ -226,6 +258,12 @@ try {
 					// is ≤ 2.5 s (Issue #27). A screen that misses this budget is
 					// applied later by the late-answer handler (refreshParkPage).
 					screenPromise.then((res) => {
+						tlog('firstPaint:screen-answer', {
+							bytes: res != null && res.scr != null ? res.scr.length : 0,
+							// scr==null means the Issue #27 budget expired and the
+							// fallback won: the page paints without the picture.
+							timeout: res == null || res.scr == null,
+						});
 						if (debugPerformance)
 							console.log('Get Screen Loaded: ', Date.now());
 
@@ -578,10 +616,14 @@ function isBgNotReady(data): boolean {
 // Applies the [TS:getScreen] answer once (first paint or a late answer).
 // Returns true only when it changed the state (so callers know to re-render).
 function applyScreenState(res): boolean {
-	if (res == null || res.scr == null)
+	if (res == null || res.scr == null) {
+		tlog('applyScreenState:none');
 		return false;
-	if (screenState != null)
+	}
+	if (screenState != null) {
+		tlog('applyScreenState:already-applied');
 		return false; // already applied
+	}
 
 	screenState = res;
 	bgScreen = res.scr;
@@ -589,6 +631,7 @@ function applyScreenState(res): boolean {
 	// Issue #68: zoom persisted with the screenshot record (may be undefined
 	// for legacy records — park.ts then falls back to tabInfo.zoomFactor).
 	screenshotZoomFactor = res.zoomFactor;
+	tlog('applyScreenState:applied', { bytes: res.scr.length, pixRat: screenshotDevicePixelRatio, zoom: screenshotZoomFactor });
 	return true;
 }
 
@@ -624,6 +667,7 @@ function markFirstPaintDone() {
 	// re-assigns img.src (same dataURL) and restarts the JPEG decode. In a hidden
 	// tab the decode is deferred, so the user paid it when SWITCHING to the
 	// parked tab — up to ~1 s of blank park page before the picture appeared.
+	tlog('firstPaint:done');
 	firstPaintDone = true;
 }
 
@@ -631,6 +675,7 @@ function markFirstPaintDone() {
 // late park data). No-op until the first paint happened, so it can be called
 // unconditionally from the late-answer handlers.
 function refreshParkPage() {
+	tlog('refresh:start', { firstPaintDone: firstPaintDone, hasScreen: screenState != null, applied: parkDataApplied });
 	if (!firstPaintDone)
 		return;
 	if (screenState == null && !parkDataApplied)
@@ -652,6 +697,8 @@ function refreshParkPage() {
 }
 
 function applyLateParkData(data) {
+	tlog('applyLateParkData:start', { null: data == null, bgNotReady: isBgNotReady(data), applied: parkDataApplied });
+
 	if (data == null)
 		return;
 
@@ -661,9 +708,13 @@ function applyLateParkData(data) {
 		if (bgNotReadyRetryDone)
 			return;
 		bgNotReadyRetryDone = true;
+		tlog('applyLateParkData:bgNotReady-retry');
 		setTimeout(() => {
 			chrome.runtime.sendMessage({ method: '[TS:dataForParkPage]', tabId, sessionId: searchParams.get('sessionId') })
-				.then((retry) => applyLateParkData(retry))
+				.then((retry) => {
+					tlog('recv:parkData:late-retry');
+					applyLateParkData(retry);
+				})
 				.catch(applyLateParkDataFailure);
 		}, BG_NOT_READY_RETRY_DELAY_MS);
 		return;
@@ -673,22 +724,27 @@ function applyLateParkData(data) {
 		return; // the in-budget path already applied this data
 
 	parkDataApplied = true;
+	tlog('applyLateParkData:applied');
 	globalParkData = data;
 	applyParkDataState(data);
 	refreshParkPage();
 }
 
 function applyLateParkDataFailure(e) {
+	tlog('applyLateParkData:failure', { err: String(e) });
 	console.error('late parkData request failed:', e);
 }
 
 function drawContent(parkData) {
+	const tDraw = Date.now();
+	tlog('drawContent:start', { hasScreen: bgScreen != null, length: bgScreen != null ? bgScreen.length : 0 });
 	if (debugPerformance)
 		console.log('Draw Image started: ', Date.now());
 	//createTitleAndIcon();
 	const screenImg = document.getElementById('screen');
 
 	screenImg.onload = () => {
+		tlog('img:onload', { ms: Date.now() - tDraw, natural: (screenImg as HTMLImageElement).naturalWidth });
 		if (debugPerformance)
 			console.log('Image finally showed: ', Date.now());
 
@@ -696,6 +752,7 @@ function drawContent(parkData) {
 		applyBackground('#' + parkData.parkBgColor);
 	}
 	screenImg.onerror = () => {
+		tlog('img:onerror', { ms: Date.now() - tDraw });
 		applyRestoreButtonView(parkData);
 		applyBackground('#' + parkData.parkBgColor);
 	}
@@ -703,6 +760,7 @@ function drawContent(parkData) {
 	applyPixelRatio(screenImg);
 
 	if (bgScreen == null) {
+		tlog('drawContent:text-mode');
 		// Enhanced text-only mode when screenshots are disabled
 		screenImg.style.display = 'none';
 		document.body.classList.add('no-screenshot');
@@ -722,8 +780,13 @@ function drawContent(parkData) {
 		// Issue #68 perf: re-assigning the same dataURL restarts the image load and
 		// its JPEG decode — in a hidden tab the decode is deferred to the first
 		// visible frame, which the user then sees as a blank park page on switch.
+		tlog('drawContent:assign-src', { bytes: bgScreen.length });
 		// @ts-expect-error
 		screenImg.src = bgScreen;
+	} else {
+		// src already equals the screenshot: nothing to load, nothing to decode.
+		// This is the branch that used to restart the decode on every redraw.
+		tlog('drawContent:same-src-skip');
 	}
 
 	/* TODO: add dynamic restoreImg resize */
@@ -736,9 +799,11 @@ function drawContent(parkData) {
 		console.log('Complete!!!: ', Date.now());
 		console.timeEnd('Load time...');
 	}
+	tlog('drawContent:done', { ms: Date.now() - tDraw });
 }
 
 function continueStart() {
+	tlog('continueStart');
 	if (isTabMarkedForUnsuspend) {
 		if (DEBUG)
 			console.log('Prepare to go Back!');
@@ -816,6 +881,7 @@ chrome.runtime.onMessage.addListener((message) => {
 });
 
 function startEX() {
+	tlog('startEX');
 	if (debugPerformance)
 		console.log('Start begun...!', Date.now());
 	favicon = null;
@@ -1236,7 +1302,62 @@ function isRestoreMessageMatch(myTabIdStr: string | null, messageTabId: number |
 	       (!isNaN(myTabId) && !!originRefId && myTabId === originRefId);
 }
 
+/**
+ * Optional diagnostics sinks for withTimeout. The park bootstrap passes its own
+ * debug flag and tlog(); unit tests omit them and get a silent function.
+ */
+interface WithTimeoutTrace {
+	debug?: boolean;
+	log?: (mark: string, extra?: Record<string, unknown>) => void;
+}
+
+/**
+ * Promise with timeout (Issue #27 fix): resolves with `fallback` when the budget
+ * expires first — including when the underlying promise never settles — and
+ * rejects only if the underlying promise itself rejects.
+ *
+ * Top-level (outside the bootstrap IIFE): in the browser it is a plain global
+ * function the IIFE calls; the module.exports below lets unit tests require()
+ * the REAL implementation instead of keeping a duplicated copy.
+ *
+ * @param ms      budget in milliseconds
+ * @param label   name used in the diagnostic marks ('resp:<label>' / 'timeout:<label>')
+ * @param trace   optional sinks: `debug` enables the timeout console.warn, `log`
+ *                receives the late-path marks
+ */
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T, label?: string, trace?: WithTimeoutTrace): Promise<T> {
+	// Track settlement so the timeout warn below is only printed when the
+	// fallback ACTUALLY won the race — a warn after a successful answer makes
+	// real timeouts indistinguishable from noise in the logs.
+	let settled = false;
+	void promise.then(() => { settled = true; }, () => { settled = true; });
+	const tStart = Date.now();
+	const logLabel = label != null ? label : 'request';
+	const log = trace != null ? trace.log : undefined;
+	return Promise.race([
+		promise.then((value) => {
+			// Real answer: the elapsed time here is the round-trip that matters for
+			// the first paint (park page → SW → IndexedDB → back).
+			if (log != null)
+				log('resp:' + logLabel, { ms: Date.now() - tStart });
+			return value;
+		}, (e) => {
+			if (log != null)
+				log('resp:' + logLabel + ':error', { ms: Date.now() - tStart, err: String(e) });
+			throw e;
+		}),
+		new Promise<T>((resolve) => setTimeout(() => {
+			if (trace != null && trace.debug === true && !settled)
+				console.warn(`Promise timed out after ${ms}ms, using fallback`);
+			if (log != null && !settled)
+				log('timeout:' + logLabel, { ms: Date.now() - tStart, budgetMs: ms });
+			resolve(fallback);
+		}, ms))
+	]);
+}
+
 // CommonJS export so unit tests call the REAL matching implementation
-// (see UnsuspendCurrentTabInGroup.test.ts). No effect in the browser build.
+// (see UnsuspendCurrentTabInGroup.test.ts) and the REAL withTimeout
+// (see ParkPageScreenshotTimeout.test.ts). No effect in the browser build.
 if (typeof module != 'undefined')
-	module.exports = { isRestoreMessageMatch };
+	module.exports = { isRestoreMessageMatch, withTimeout };

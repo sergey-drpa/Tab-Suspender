@@ -69,6 +69,12 @@ class BGMessageListener {
 
 				void ScreenshotController.addScreen(sender.tab.id, request, 1/*TabCapture.lastWindowDevicePixelRatio[sender.tab.windowId]*/);
 			} else if (request.method === '[TS:getScreen]') {
+				// Late-path trace: distinguishes the request answered by the real
+				// listener (BG fully initialised) from the early-listener path.
+				ScreenshotController.trace('real:getScreen-request', Date.now(), {
+					tid: request.tabId,
+					sid: request.sessionId,
+				});
 				return handleGetScreenRequest(request, sendResponse);
 			} else if (request.method === '[TS:dataForParkPage]') {
 				return handleDataForParkPageRequest(self.tabManager, request, sender, sendResponse);

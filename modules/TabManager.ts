@@ -448,36 +448,67 @@ class TabManager {
 			if (trace)
 				console.trace(`Tab[${tab.id}] updated: `, changeInfo, tab);
 
-			if (changeInfo.discarded == false && tab.active == true && TabManager.isTabParked(tab) && getScreenCache == null)
-				try {
-					const sessionId = parseUrlParam(tab.url, 'sessionId');
-					const tabId = parseUrlParam(tab.url, 'tabId');
-					if (sessionId != null && tabId != null) {
-						/* TODO-v4: Extract this business logic from TabManager to ScreenshotController.ts */
-						getScreenCache = {
-							sessionId: sessionId,
-							tabId: tabId,
-							getScreenPromise: new Promise<void>((resolve) => {
-								ScreenshotController.getScreen(tabId, sessionId, (screen, pixRat, zoomFactor) => {
-									if (getScreenCache != null) {
-										getScreenCache.screen = screen;
-										getScreenCache.pixRat = pixRat;
-										// Issue #68: keep the persisted zoom in the cache entry
-										getScreenCache.zoomFactor = zoomFactor;
-										if (debugScreenCache)
-											console.log('Screen cached.');
-									} else {
-										if (debugScreenCache)
+			if (changeInfo.discarded == false && tab.active == true && TabManager.isTabParked(tab)) {
+				// Late-path trace: this prefetch is the BG side of the same request the
+				// park page sends as soon as its script runs. `prefetch:*` and
+				// `getScreen:*` marks share the SW timeline (ScreenshotController.trace),
+				// which is how a duplicate IndexedDB read becomes visible.
+				if (getScreenCache != null) {
+					ScreenshotController.trace('prefetch:skip-cache-occupied', Date.now(), {
+						tid: tab.id,
+						cacheTid: getScreenCache.tabId,
+					});
+				} else
+					try {
+						const sessionId = parseUrlParam(tab.url, 'sessionId');
+						const tabId = parseUrlParam(tab.url, 'tabId');
+						if (sessionId != null && tabId != null) {
+							const tPrefetch = Date.now();
+							ScreenshotController.trace('prefetch:start', tPrefetch, { tid: tabId, sid: sessionId });
+							/* TODO-v4: Extract this business logic from TabManager to ScreenshotController.ts */
+							getScreenCache = {
+								sessionId: sessionId,
+								tabId: tabId,
+								getScreenPromise: new Promise<void>((resolve) => {
+									ScreenshotController.getScreen(tabId, sessionId, (screen, pixRat, zoomFactor) => {
+										// The entry can be GONE (the park page consumed it and
+										// cleared the cache) or REPLACED by another tab's prefetch.
+										// Writing into a replaced entry would poison it with this
+										// tab's screenshot, so ownership is checked first.
+										const cacheEntry = getScreenCache;
+										const ownsEntry = ScreenshotController.cacheEntryOwnedBy(cacheEntry, tabId, sessionId);
+										ScreenshotController.trace('prefetch:done', Date.now(), {
+											tid: tabId,
+											ms: Date.now() - tPrefetch,
+											bytes: screen == null ? 0 : screen.length,
+											// pinned=true: the entry THIS request created is still in
+											// place, so the dataURL stays in memory until the park
+											// page asks for it.
+											pinned: ownsEntry,
+											// replaced=true: a different (tab, session) owns the cache
+											// now — this answer is dropped instead of poisoning it.
+											replaced: cacheEntry != null && !ownsEntry,
+										});
+										if (ownsEntry) {
+											cacheEntry.screen = screen;
+											cacheEntry.pixRat = pixRat;
+											// Issue #68: keep the persisted zoom in the cache entry
+											cacheEntry.zoomFactor = zoomFactor;
+											if (debugScreenCache)
+												console.log('Screen cached.');
+										} else if (debugScreenCache) {
 											console.log('Screen cache outdated!');
-									}
-									resolve(); // Always resolve, even if cache was cleared
-								});
-							})
-						};
+										}
+										resolve(); // Always resolve, even if cache was cleared
+									});
+								})
+							};
+						} else
+							ScreenshotController.trace('prefetch:skip-no-params', Date.now(), { tid: tab.id });
+					} catch (e) {
+						console.error(e);
 					}
-				} catch (e) {
-					console.error(e);
-				}
+			}
 
 			try {
 				if (tab.active == false && tab.status === 'loading') {

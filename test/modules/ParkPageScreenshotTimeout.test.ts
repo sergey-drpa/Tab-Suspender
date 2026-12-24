@@ -8,15 +8,32 @@
  * - Fix #5: historyFallback timeout increased to 1500ms
  */
 
-// Replicate the withTimeout function from park.ts for testing
-function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
-    return Promise.race([
-        promise,
-        new Promise<T>((resolve) => setTimeout(() => {
-            resolve(fallback);
-        }, ms))
-    ]);
-}
+// park.ts is a classic script, so its top-level declarations land in GLOBAL
+// scope of the TS program. Marking this file as a module keeps the destructured
+// `withTimeout` below module-scoped (otherwise TS2451: "Cannot redeclare block-scoped
+// variable"). Same reason other test files start with imports.
+export {};
+
+// park.ts registers its bootstrap IIFE at require-time and immediately sends
+// [TS:getScreen] / [TS:dataForParkPage]. Those requests must not start here: a
+// throwing sendMessage makes the bootstrap fall into its own try/catch at once,
+// so no timers, DOM access or chrome callbacks leak into this suite (the fake
+// timers below would otherwise resume the half-initialised bootstrap mid-test).
+(global as any).chrome = {
+  runtime: {
+    onMessage: { addListener: jest.fn() },
+    sendMessage: () => { throw new Error('park bootstrap is disabled in unit tests'); },
+  },
+};
+
+// The bootstrap's catch logs the expected abort — keep the suite output clean.
+const bootstrapErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => { /* expected abort */ });
+// REAL implementation (top-level function in park.ts, exported via CommonJS).
+// The copy that used to live here could drift from park.ts unnoticed: it had no
+// label/trace support, so only park.ts changes would have been untested.
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { withTimeout } = require('../../park');
+bootstrapErrorSpy.mockRestore();
 
 describe('Park Page Screenshot Timeout Tests', () => {
   let mockChrome: any;
@@ -412,6 +429,57 @@ describe('Park Page Screenshot Timeout Tests', () => {
       jest.advanceTimersByTime(2000);
 
       await expect(result).resolves.toEqual({ scr: 'base64data', pixRat: 2 });
+    });
+
+    it('should report the timeout through the trace hook (park diagnostics)', async () => {
+      const log = jest.fn();
+      const neverResolvingPromise = new Promise<string>(() => {});
+
+      const result = withTimeout(neverResolvingPromise, 2500, 'fallback', 'getScreen', { log });
+
+      jest.advanceTimersByTime(2500);
+
+      await expect(result).resolves.toBe('fallback');
+      expect(log).toHaveBeenCalledWith(
+        'timeout:getScreen',
+        expect.objectContaining({ budgetMs: 2500 })
+      );
+    });
+
+    it('should report a real answer through the trace hook and not report a timeout', async () => {
+      const log = jest.fn();
+      const answer = new Promise<{ scr: string }>((resolve) => {
+        setTimeout(() => resolve({ scr: 'data:image/jpeg;base64,ok' }), 100);
+      });
+
+      const result = withTimeout(answer, 5000, { scr: null }, 'getScreen', { log });
+
+      jest.advanceTimersByTime(100);
+
+      await expect(result).resolves.toEqual({ scr: 'data:image/jpeg;base64,ok' });
+      expect(log).toHaveBeenCalledWith(
+        'resp:getScreen',
+        expect.objectContaining({ ms: expect.any(Number) })
+      );
+      expect(log).not.toHaveBeenCalledWith('timeout:getScreen', expect.anything());
+    });
+
+    it('should warn about a lost race only when debug is enabled', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+      // Without the debug sink the function is silent (unit-test default).
+      const quiet = withTimeout(new Promise<string>(() => {}), 100, 'fallback');
+      jest.advanceTimersByTime(100);
+      await expect(quiet).resolves.toBe('fallback');
+      expect(warn).not.toHaveBeenCalled();
+
+      // With the park's DEBUG flag the fallback-won case is reported.
+      const loud = withTimeout(new Promise<string>(() => {}), 100, 'fallback', 'parkData', { debug: true });
+      jest.advanceTimersByTime(100);
+      await expect(loud).resolves.toBe('fallback');
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      warn.mockRestore();
     });
   });
 

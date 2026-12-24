@@ -314,15 +314,32 @@ function start() {
 		earlyListenerRemoved = true;
 		earlyTabManagerPromise = null;
 		chrome.runtime.onMessage.removeListener(earlyMessageListener);
+		ScreenshotController.trace('early:listener-removed', Date.now());
 	};
 
 	const earlyMessageListener = (request: any, sender: chrome.runtime.MessageSender, sendResponse: (response?: any) => void) => {
 		if (request == null || typeof request !== 'object')
 			return false; // h2c screenshot strings and everything else — real listener
-		if (request.method === '[TS:getScreen]')
+		if (request.method === '[TS:getScreen]') {
+			ScreenshotController.trace('early:getScreen-request', Date.now(), {
+				tid: request.tabId,
+				sid: request.sessionId,
+			});
 			return handleGetScreenRequest(request, sendResponse);
+		}
 		if (request.method === '[TS:dataForParkPage]') {
+			const tWait = Date.now();
+			ScreenshotController.trace('early:dataForParkPage-request', tWait, {
+				tid: request.tabId,
+				sid: request.sessionId,
+				tabManagerReady: tabManager != null,
+			});
 			void waitForTabManager().then((tm) => {
+				ScreenshotController.trace('early:dataForParkPage-tabManager', Date.now(), {
+					tid: request.tabId,
+					waitMs: Date.now() - tWait,
+					ready: tm != null,
+				});
 				if (tm != null) {
 					handleDataForParkPageRequest(tm, request, sender, sendResponse);
 					return;

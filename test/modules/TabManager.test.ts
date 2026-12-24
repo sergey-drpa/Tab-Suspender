@@ -54,8 +54,16 @@ import '../typing/global.d';
 
 (global as any).pauseTics = 0;
 
+// The cache-ownership check is the REAL implementation (the same function the
+// extension runs); the mock only stands in for the chrome-facing methods.
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const RealScreenshotController = require('../../modules/ScreenshotController').ScreenshotController;
+
 (global as any).ScreenshotController = {
-  getScreen: jest.fn()
+  getScreen: jest.fn(),
+  // The BG prefetch path traces every decision (prefetch:start / done / skips).
+  trace: jest.fn(),
+  cacheEntryOwnedBy: RealScreenshotController.cacheEntryOwnedBy,
 };
 
 const BrowserActionControl = jest.fn().mockImplementation(() => ({
@@ -1417,6 +1425,109 @@ describe('TabManager', () => {
         const parkUrlCall = calls.find(([id, obj]: [number, { url?: string }]) =>
           obj?.url?.startsWith((global as any).parkUrl));
         expect(parkUrlCall).toBeUndefined();
+      });
+    });
+
+    describe('onUpdated — prefetch cache ownership (code review fix)', () => {
+      const onUpdatedListener = () => (chrome.tabs.onUpdated.addListener as jest.Mock).mock.calls[0][0];
+      const screenshotController = () => (global as any).ScreenshotController;
+
+      const makeActiveParkedTab = (tabId: number, parkedPage: string, sessionId: number): chrome.tabs.Tab => ({
+        id: tabId, windowId: 1, index: 0,
+        url: `${(global as any).parkUrl}?tabId=${tabId}&url=${encodeURIComponent(parkedPage)}&sessionId=${sessionId}`,
+        title: '', active: true, pinned: false, discarded: false,
+        autoDiscardable: true, audible: false, groupId: -1, status: 'complete',
+        highlighted: false, incognito: false, selected: true
+      } as chrome.tabs.Tab);
+
+      const prefetchDoneExtra = () => {
+        const call = (screenshotController().trace as jest.Mock).mock.calls
+          .find(([mark]: any) => mark === 'prefetch:done');
+        return call?.[2];
+      };
+
+      const captureGetScreenCallback = (): () => any => {
+        let callback: any;
+        screenshotController().getScreen.mockImplementation((_id: any, _sid: any, cb: any) => {
+          callback = cb;
+        });
+        return () => callback;
+      };
+
+      afterEach(() => {
+        screenshotController().getScreen.mockReset();
+        (global as any).getScreenCache = null;
+      });
+
+      it('stores the answer when the prefetch entry is still its own', () => {
+        const tabId = 61;
+        const parkedPage = 'https://example.com/page';
+        const sessionId = 987654;
+        const answer = captureGetScreenCallback();
+
+        onUpdatedListener()(tabId, { discarded: false }, makeActiveParkedTab(tabId, parkedPage, sessionId));
+
+        // The handler just created the cache entry for this key, so the answer belongs to it.
+        const entry = (global as any).getScreenCache;
+        expect(entry).toEqual(expect.objectContaining({
+          tabId: String(tabId),
+          sessionId: String(sessionId)
+        }));
+
+        answer()('data:image/jpeg;base64,own', 2, 1.5);
+
+        expect(entry.screen).toBe('data:image/jpeg;base64,own');
+        expect(entry.pixRat).toBe(2);
+        expect(entry.zoomFactor).toBe(1.5);
+        expect(prefetchDoneExtra()).toEqual(expect.objectContaining({ pinned: true, replaced: false }));
+      });
+
+      it('does NOT poison an entry another (tab, session) replaced it with', () => {
+        const tabId = 62;
+        const parkedPage = 'https://example.com/page';
+        const sessionId = 987655;
+        const answer = captureGetScreenCallback();
+
+        onUpdatedListener()(tabId, { discarded: false }, makeActiveParkedTab(tabId, parkedPage, sessionId));
+
+        // The park page consumed this entry (getScreenCache = null) and another
+        // tab's prefetch created its own entry before this callback ran.
+        const foreignEntry: any = {
+          sessionId: 'other-session',
+          tabId: '999',
+          getScreenPromise: Promise.resolve()
+        };
+        (global as any).getScreenCache = foreignEntry;
+
+        answer()('data:image/jpeg;base64,from-tab-62', 2, 1);
+
+        // The foreign tab must NOT receive this tab's screenshot.
+        expect(foreignEntry.screen).toBeUndefined();
+        expect(foreignEntry.pixRat).toBeUndefined();
+        expect(foreignEntry.zoomFactor).toBeUndefined();
+        expect(prefetchDoneExtra()).toEqual(expect.objectContaining({ pinned: false, replaced: true }));
+      });
+
+      it('reports an already consumed entry as not pinned and does not throw', () => {
+        const tabId = 63;
+        const parkedPage = 'https://example.com/page';
+        const sessionId = 987656;
+        const answer = captureGetScreenCallback();
+
+        onUpdatedListener()(tabId, { discarded: false }, makeActiveParkedTab(tabId, parkedPage, sessionId));
+
+        (global as any).getScreenCache = null;
+
+        expect(() => answer()('data:image/jpeg;base64,own', 2, 1)).not.toThrow();
+        expect(prefetchDoneExtra()).toEqual(expect.objectContaining({ pinned: false, replaced: false }));
+      });
+
+      it('matches string park-URL keys against the cached ids (loose equality)', () => {
+        const { cacheEntryOwnedBy } = screenshotController();
+        expect(cacheEntryOwnedBy({ tabId: 7, sessionId: 123456 }, '7', '123456')).toBe(true);
+        expect(cacheEntryOwnedBy({ tabId: 7, sessionId: 123456 }, '8', '123456')).toBe(false);
+        expect(cacheEntryOwnedBy({ tabId: 7, sessionId: 123456 }, '7', '654321')).toBe(false);
+        expect(cacheEntryOwnedBy(null, '7', '123456')).toBe(false);
       });
     });
 
