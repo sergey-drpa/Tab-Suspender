@@ -65,7 +65,7 @@ class TabCapture {
 
 						if (actualTab.status !== "complete" && (options == null || !options.tryEvenIncomplete)) {
 							console.warn(`Active tab is not complete[${actualTab.status}], skipping capture`, {...actualTab, favIconUrl: undefined});
-							reject(new Error(`Active tab is not complete[${actualTab.status}]`));
+							reject(/*new Error(`Active tab is not complete[${actualTab.status}]`)*/);
 							return;
 						}
 
