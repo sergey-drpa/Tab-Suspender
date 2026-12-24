@@ -235,7 +235,7 @@ async function parkTab(tab: chrome.tabs.Tab, tabId: number, options?) {
 						if (debug)
 							console.log('originalFaviconUrl: ', originalFaviconUrl);
 
-						console.log(`[parkTab:screenExists] tabId=${tab.id} groupId=${tab.groupId} tab.url=${tab.url} favIconUrl=${tab.favIconUrl}`);
+						console.log(`[parkTab:screenExists] tabId=${tab.id} groupId=${tab.groupId} tab.url=${tab.url} favIconUrl=${tab.favIconUrl?.slice(0, 200)}`);
 
 						let url = parkUrl;
 						url += '?tabId=' + encodeURIComponent(tabId);
@@ -249,7 +249,7 @@ async function parkTab(tab: chrome.tabs.Tab, tabId: number, options?) {
 							url += '&icon=' + encodeURIComponent(tab.favIconUrl);
 
 						if (tab.groupId !== -1) {
-							console.log(`[parkTab:screenExists] Final park URL for grouped tab ${tab.id} (group ${tab.groupId}): ${url.slice(0, 200)}`);
+							console.log(`[parkTab:screenExists] Final park URL for grouped tab ${tab.id} (group ${tab.groupId}): ${url?.slice(0, 200)}`);
 						}
 
 						chrome.tabs.update(tab.id, { 'url': url }).catch(console.error);

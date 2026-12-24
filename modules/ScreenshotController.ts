@@ -11,42 +11,46 @@ class ScreenshotController {
 	// or a discard can only be explained from ONE timeline covering both sides,
 	// so every stamp below carries an ABSOLUTE Date.now() and a request id —
 	// the page's own stamps (window.__tsParkTimeline) use the same base.
-	// Tracing is OFF by default; the puppeteer probe enables it per run with
+	// Tracing is OFF by default and fully flag-gated (buffer AND console):
 	//   globalThis.__tsTraceScreen = true; globalThis.__tsScreenTimeline = []
+	// must be evaluated in the SW context BEFORE the requests to be traced.
+	// The puppeteer probe (test/puppeteer/probes/park-switch-latency-probe.ts)
+	// does exactly that. In production the flag is never set, so trace() is a
+	// no-op: no buffer, no console output, no behavior change. Details:
+	// docs/TRACE_DIAGNOSTICS.md.
 	// This is a synchronous flag on purpose: no storage round-trip may sit on
 	// the path being measured.
 	private static traceReqId = 0;
 
-	// Upper bound for the late-path ring buffer per page/SW lifetime.
-	// Bounded so a long-lived park page cannot grow it; one entry per mark.
+	// Upper bound for the late-path ring buffer per SW lifetime.
+	// Bounded so a long-lived worker cannot grow it; one entry per mark.
 	private static TRACE_BUFFER_MAX = 500;
 
-	private static lateTraceOn(): boolean {
+	/** Master switch for late-path tracing (see docs/TRACE_DIAGNOSTICS.md). */
+	static isTraceOn(): boolean {
 		return typeof globalThis !== 'undefined' && (globalThis as any).__tsTraceScreen === true;
 	}
 
 	/**
-	 * Records one late-path event. The ring buffer is kept ALWAYS (a handful of
-	 * small entries per park-page load, bounded): the case that matters is a COLD
-	 * service worker, where the SW is asleep at activation and nothing can set a
-	 * flag before the first marks — the buffer is the only place those marks can
-	 * be found afterwards. Console output stays gated by the flag, so production
-	 * logs do not change.
+	 * Records one late-path event. No-op unless the master flag
+	 * `globalThis.__tsTraceScreen === true` was set BEFORE the traced requests —
+	 * by the puppeteer probe or manually from DevTools (chrome://serviceworker-
+	 * internals → Inspect). When enabled, marks land in a bounded ring buffer
+	 * `globalThis.__tsScreenTimeline` AND are echoed to the console.
 	 * @param at absolute Date.now() of the event (captured by the caller, so the
 	 *           stamp is not delayed by the logging machinery itself)
 	 */
 	static trace(mark: string, at: number, extra?: Record<string, unknown>): void {
-		const g: any = typeof globalThis !== 'undefined' ? globalThis : null;
-		if (g == null)
+		if (!ScreenshotController.isTraceOn())
 			return;
+		const g: any = globalThis;
 		let timeline = g.__tsScreenTimeline;
 		if (!Array.isArray(timeline))
 			timeline = g.__tsScreenTimeline = [];
 		if (timeline.length >= ScreenshotController.TRACE_BUFFER_MAX)
 			timeline.shift();
 		timeline.push({ mark: mark, at: at, ...(extra ?? {}) });
-		if (ScreenshotController.lateTraceOn())
-			console.log(`[SCR:LATE] at=${at} ${mark}${extra != null ? ' ' + JSON.stringify(extra) : ''}`);
+		console.log(`[SCR:LATE] at=${at} ${mark}${extra != null ? ' ' + JSON.stringify(extra) : ''}`);
 	}
 
 	/**

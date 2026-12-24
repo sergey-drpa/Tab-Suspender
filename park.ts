@@ -33,22 +33,25 @@ if (debugPerformance) {
 // load) is stamped with an ABSOLUTE Date.now() and kept in window.__tsParkTimeline
 // so the puppeteer probe can merge it with the service-worker timeline. Bounded
 // so a long-lived park page cannot grow it.
+// Tracing is OFF by default and fully flag-gated (buffer AND console): the flag
+// window.__tsTracePark = true must be set BEFORE this script runs (the probe
+// does it via evaluateOnNewDocument). In production the flag is never set, so
+// tlog() is a no-op and the timeline stays empty. Details: docs/TRACE_DIAGNOSTICS.md.
 const parkTimeline: Array<Record<string, unknown>> = [];
-// Console echo is OPT-IN: the puppeteer probe sets window.__tsTracePark before
-// the page's script runs, so its log keeps showing the park phase stamps.
-// Production keeps only the in-memory timeline — no new console lines appear
-// on a parked tab. (SW-side marks are gated the same way by __tsTraceScreen.)
-const traceConsole = (window as any).__tsTracePark === true;
+// Master switch for this page's late-path timeline, captured once at script
+// start (evaluateOnNewDocument has already run by then).
+const traceOn = (window as any).__tsTracePark === true;
 // Upper bound for this page's timeline ring buffer, one entry per mark.
 const PARK_TIMELINE_MAX = 400;
 function tlog(mark: string, extra?: Record<string, unknown>) {
+	if (!traceOn)
+		return;
 	const at = Date.now();
 	const entry: Record<string, unknown> = { mark: mark, at: at, rel: at - t0Page, ...(extra ?? {}) };
 	if (parkTimeline.length >= PARK_TIMELINE_MAX)
 		parkTimeline.shift();
 	parkTimeline.push(entry);
-	if (traceConsole)
-		console.log(`[PARK +${at - t0Page}ms] ${mark}${extra != null ? ' ' + JSON.stringify(extra) : ''}`);
+	console.log(`[PARK +${at - t0Page}ms] ${mark}${extra != null ? ' ' + JSON.stringify(extra) : ''}`);
 }
 // @ts-expect-error probe-only global
 window.__tsParkTimeline = parkTimeline;
