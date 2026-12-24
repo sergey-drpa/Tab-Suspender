@@ -193,7 +193,6 @@ class TabObserver {
 
 			const steps = 10;
 			let oneTabParked = false;
-			let refreshIconIndex = 0;
 
 			// SUSPEND TAB LOGIC
 			// eslint-disable-next-line no-redeclare
@@ -317,19 +316,10 @@ class TabObserver {
 
 									/* Refresh susp. tab empty icons */
 									if ((tab.favIconUrl == null || tab.favIconUrl === '') && tabInfo.refreshIconRetries < 2) {
-										tabInfo.refreshIconRetries = tabInfo.refreshIconRetries + 1;
-										const tmpFunction = function(id, discard, index) {
-											setTimeout(function() {
-												console.log('Refresh susp. tab icon: ' + id);
-												chrome.tabs.reload(id, function() {
-													if (discard)
-														setTimeout(function() {
-															discardTab(id);
-														}, 2000);
-												});
-											}, 100 * index);
-										};
-										tmpFunction(tabId, tabInfo.discarded, refreshIconIndex++);
+										// Counts as a retry only when it was really queued: with many tabs
+										// one can wait in the queue for several ticks.
+										if (ParkTabRefreshQueue.add(tabId))
+											tabInfo.refreshIconRetries = tabInfo.refreshIconRetries + 1;
 									}
 
 									if (!tabInfo.discarded && discardTabAfterSuspendWithTimeout)

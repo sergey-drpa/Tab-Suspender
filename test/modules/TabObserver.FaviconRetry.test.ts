@@ -5,29 +5,8 @@
  *   4.9 — Favicon retry (up to 2 times with 100 ms delay) when favIconUrl is
  *          empty on a parked (suspended) tab
  *
- * Key implementation path (TabObserver.ts ~280–294):
- *
- *   if (isTabParked) {
- *       tabInfo.discarded = tab.discarded;
- *       if ((tab.favIconUrl == null || tab.favIconUrl === '') && tabInfo.refreshIconRetries < 2) {
- *           tabInfo.refreshIconRetries = tabInfo.refreshIconRetries + 1;
- *           const tmpFunction = function(id, discard, index) {
- *               setTimeout(function() {
- *                   chrome.tabs.reload(id, function() {
- *                       if (discard)
- *                           setTimeout(function() { discardTab(id); }, 2000);
- *                   });
- *               }, 100 * index);
- *           };
- *           tmpFunction(tabId, tabInfo.discarded, refreshIconIndex++);
- *       }
- *   }
- *
- * Notes:
- *   - refreshIconRetries starts at 0 and is capped at < 2 (max 2 reloads total)
- *   - refreshIconIndex is a local variable per tick, starts at 0, increments per retry tab
- *   - Delay = 100 * index — the first retry call in a given tick uses index=0 → delay=0
- *   - jest.useFakeTimers() is used to control setTimeout without real waiting
+ * TabObserver only decides WHICH tabs need a refresh and counts the retries; the
+ * reload itself is throttled by ParkTabRefreshQueue (see ParkTabRefreshQueue.test.ts).
  */
 
 import '../lib/Chrome';
@@ -149,6 +128,7 @@ describe('TabObserver — Favicon Retry for Parked Tabs', () => {
   let TabManagerClass:  any;
 
   let currentTab: chrome.tabs.Tab;
+  let addToQueue:       jest.Mock;
 
   async function runTicks(n: number) {
     for (let i = 0; i < n; i++) {
@@ -187,11 +167,8 @@ describe('TabObserver — Favicon Retry for Parked Tabs', () => {
 
     tabManager = new TabManagerClass();
 
-    // Override chrome.tabs.reload to invoke the callback so the inner reload
-    // logic (discardTab after reload) can execute if tested
-    (global as any).chrome.tabs.reload = jest.fn().mockImplementation((_id: number, cb?: () => void) => {
-      if (cb) cb();
-    });
+    addToQueue = jest.fn().mockReturnValue(true);
+    (global as any).ParkTabRefreshQueue = { add: addToQueue };
 
     currentTab = makeParkedTab({ favIconUrl: '' });
     setWindowTab(currentTab);
@@ -202,73 +179,38 @@ describe('TabObserver — Favicon Retry for Parked Tabs', () => {
     jest.useRealTimers();
   });
 
-  // Helper: advance only the favicon-retry timers (delay ≤ 100 ms per index,
-  // plus the 2000 ms post-reload discard timer). We use 3000 ms which is safely
-  // below the TabManager/TabObserver setIntervals (both at 10 000 ms) so we
-  // avoid triggering an infinite-timer loop inside jest.runAllTimers().
-  function advanceFaviconTimers() {
-    jest.advanceTimersByTime(3000);
-  }
-
   // ══════════════════════════════════════════════════════════════════════════
   // 4.9.1 — Empty favIconUrl triggers reload after setTimeout
   // ══════════════════════════════════════════════════════════════════════════
-  describe('4.9.1 — Empty favIconUrl triggers chrome.tabs.reload', () => {
+  describe('4.9.1 — Empty favIconUrl triggers ParkTabRefreshQueue.add', () => {
 
-    it('calls chrome.tabs.reload after tick when favIconUrl is empty string', async () => {
+    it('calls ParkTabRefreshQueue.add after tick when favIconUrl is empty string', async () => {
       currentTab = makeParkedTab({ favIconUrl: '' });
       setWindowTab(currentTab);
 
       await runTicks(1);
-      // refreshIconIndex starts at 0 → timeout = 100 * 0 = 0 ms
-      advanceFaviconTimers();
 
-      expect((global as any).chrome.tabs.reload).toHaveBeenCalledWith(
-        currentTab.id,
-        expect.any(Function),
-      );
+      expect(addToQueue).toHaveBeenCalledWith(currentTab.id);
     });
 
-    it('calls chrome.tabs.reload after tick when favIconUrl is null/undefined', async () => {
+    it('calls ParkTabRefreshQueue.add after tick when favIconUrl is null/undefined', async () => {
       currentTab = makeParkedTab({ favIconUrl: undefined });
       setWindowTab(currentTab);
 
       await runTicks(1);
-      advanceFaviconTimers();
 
-      expect((global as any).chrome.tabs.reload).toHaveBeenCalledWith(
-        currentTab.id,
-        expect.any(Function),
-      );
+      expect(addToQueue).toHaveBeenCalledWith(currentTab.id);
     });
 
-    it('calls chrome.tabs.reload with the correct tab id', async () => {
+    it('calls ParkTabRefreshQueue.add with the correct tab id', async () => {
       const TAB_ID = 77;
       const parkedUrl = `${PARK_URL}?tabId=${TAB_ID}&url=https%3A%2F%2Fexample.com&sessionId=123456`;
       currentTab = makeParkedTab({ id: TAB_ID, url: parkedUrl, favIconUrl: '' });
       setWindowTab(currentTab);
 
       await runTicks(1);
-      advanceFaviconTimers();
 
-      expect((global as any).chrome.tabs.reload).toHaveBeenCalledWith(
-        TAB_ID,
-        expect.any(Function),
-      );
-    });
-
-    it('schedules reload inside a setTimeout (not called synchronously)', async () => {
-      currentTab = makeParkedTab({ favIconUrl: '' });
-      setWindowTab(currentTab);
-
-      await runTicks(1);
-
-      // Before advancing timers: reload must NOT have been called yet
-      expect((global as any).chrome.tabs.reload).not.toHaveBeenCalled();
-
-      advanceFaviconTimers();
-
-      expect((global as any).chrome.tabs.reload).toHaveBeenCalled();
+      expect(addToQueue).toHaveBeenCalledWith(TAB_ID);
     });
   });
 
@@ -277,24 +219,22 @@ describe('TabObserver — Favicon Retry for Parked Tabs', () => {
   // ══════════════════════════════════════════════════════════════════════════
   describe('4.9.2 — Non-empty favIconUrl does NOT trigger reload', () => {
 
-    it('does NOT call chrome.tabs.reload when favIconUrl is a valid URL', async () => {
+    it('does NOT call ParkTabRefreshQueue.add when favIconUrl is a valid URL', async () => {
       currentTab = makeParkedTab({ favIconUrl: 'https://example.com/favicon.ico' });
       setWindowTab(currentTab);
 
       await runTicks(3);
-      advanceFaviconTimers();
 
-      expect((global as any).chrome.tabs.reload).not.toHaveBeenCalled();
+      expect(addToQueue).not.toHaveBeenCalled();
     });
 
-    it('does NOT call chrome.tabs.reload when favIconUrl is a data URI', async () => {
+    it('does NOT call ParkTabRefreshQueue.add when favIconUrl is a data URI', async () => {
       currentTab = makeParkedTab({ favIconUrl: 'data:image/png;base64,abc123' });
       setWindowTab(currentTab);
 
       await runTicks(3);
-      advanceFaviconTimers();
 
-      expect((global as any).chrome.tabs.reload).not.toHaveBeenCalled();
+      expect(addToQueue).not.toHaveBeenCalled();
     });
   });
 
@@ -303,42 +243,38 @@ describe('TabObserver — Favicon Retry for Parked Tabs', () => {
   // ══════════════════════════════════════════════════════════════════════════
   describe('4.9.3 — Retry cap: at most 2 reloads total (refreshIconRetries < 2)', () => {
 
-    it('calls chrome.tabs.reload at most 2 times across multiple ticks', async () => {
+    it('calls ParkTabRefreshQueue.add at most 2 times across multiple ticks', async () => {
       currentTab = makeParkedTab({ favIconUrl: '' });
       setWindowTab(currentTab);
 
       // 3 ticks with empty favIconUrl — guard refreshIconRetries < 2 caps at 2 calls
       await runTicks(3);
-      advanceFaviconTimers();
 
-      expect((global as any).chrome.tabs.reload).toHaveBeenCalledTimes(2);
+      expect(addToQueue).toHaveBeenCalledTimes(2);
     });
 
-    it('does NOT call chrome.tabs.reload on the 3rd tick once retry cap is reached', async () => {
+    it('does NOT call ParkTabRefreshQueue.add on the 3rd tick once retry cap is reached', async () => {
       currentTab = makeParkedTab({ favIconUrl: '' });
       setWindowTab(currentTab);
 
       await runTicks(2);
-      advanceFaviconTimers();
-      expect((global as any).chrome.tabs.reload).toHaveBeenCalledTimes(2);
+      expect(addToQueue).toHaveBeenCalledTimes(2);
 
-      (global as any).chrome.tabs.reload.mockClear();
+      addToQueue.mockClear();
 
       // 3rd and beyond ticks must not trigger another reload
       await runTicks(2);
-      advanceFaviconTimers();
 
-      expect((global as any).chrome.tabs.reload).not.toHaveBeenCalled();
+      expect(addToQueue).not.toHaveBeenCalled();
     });
 
-    it('calls chrome.tabs.reload exactly once on the first tick with empty icon', async () => {
+    it('calls ParkTabRefreshQueue.add exactly once on the first tick with empty icon', async () => {
       currentTab = makeParkedTab({ favIconUrl: '' });
       setWindowTab(currentTab);
 
       await runTicks(1);
-      advanceFaviconTimers();
 
-      expect((global as any).chrome.tabs.reload).toHaveBeenCalledTimes(1);
+      expect(addToQueue).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -390,34 +326,14 @@ describe('TabObserver — Favicon Retry for Parked Tabs', () => {
   });
 
   // ══════════════════════════════════════════════════════════════════════════
-  // 4.9.5 — Reload triggers discardTab when tab.discarded=true
+  // 4.9.5 — A tab still waiting in the queue does not use up its retries
   // ══════════════════════════════════════════════════════════════════════════
-  describe('4.9.5 — After reload, discardTab is called if tab was already discarded', () => {
+  it('4.9.5 — does not count a retry when the tab is already queued', async () => {
+    addToQueue.mockReturnValueOnce(true).mockReturnValue(false);
 
-    it('calls discardTab after reload callback when tab.discarded=true', async () => {
-      // Tab is already discarded (Chrome may discard it independently)
-      currentTab = makeParkedTab({ favIconUrl: '', discarded: true });
-      setWindowTab(currentTab);
+    await runTicks(5);
 
-      await runTicks(1);
-      // Advance timers: first setTimeout fires → reload → callback → second setTimeout
-      advanceFaviconTimers();
-
-      expect((global as any).discardTab).toHaveBeenCalledWith(currentTab.id);
-    });
-
-    it('does NOT call discardTab after reload when tab.discarded=false', async () => {
-      currentTab = makeParkedTab({ favIconUrl: '', discarded: false });
-      setWindowTab(currentTab);
-
-      await runTicks(1);
-      advanceFaviconTimers();
-
-      // discardTab may still be called from the auto-discard path if
-      // discardTabAfterSuspendWithTimeout is on; here it's off (settingsOverrides default)
-      // so the only path is the post-reload discard. Tab is not discarded → not called.
-      expect((global as any).discardTab).not.toHaveBeenCalled();
-    });
+    expect(tabManager.getTabInfoById(currentTab.id)?.refreshIconRetries).toBe(1);
   });
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -425,7 +341,7 @@ describe('TabObserver — Favicon Retry for Parked Tabs', () => {
   // ══════════════════════════════════════════════════════════════════════════
   describe('4.9.6 — Favicon retry only applies to parked tabs', () => {
 
-    it('does NOT call chrome.tabs.reload for a non-parked tab with empty favIconUrl', async () => {
+    it('does NOT call ParkTabRefreshQueue.add for a non-parked tab with empty favIconUrl', async () => {
       const normalTab = {
         id: 55,
         url: 'https://example.com',   // Not a park URL
@@ -448,9 +364,8 @@ describe('TabObserver — Favicon Retry for Parked Tabs', () => {
       setWindowTab(normalTab);
 
       await runTicks(3);
-      advanceFaviconTimers();
 
-      expect((global as any).chrome.tabs.reload).not.toHaveBeenCalled();
+      expect(addToQueue).not.toHaveBeenCalled();
     });
   });
 });
