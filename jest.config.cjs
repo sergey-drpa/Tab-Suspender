@@ -16,6 +16,7 @@ module.exports = {
 		// Load Global Variables...
 		"<rootDir>/fancy-settings/source/lib/store.ts",
 		"<rootDir>/modules/Settings.ts",
+		"<rootDir>/modules/ParkTabRefreshQueue.ts",
 		"<rootDir>/modules/TabObserver.ts",
 	],
 };

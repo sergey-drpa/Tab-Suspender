@@ -15,6 +15,7 @@ try {
 		'modules/DBProvider.js',
 		'modules/TabManager.js',
 		'modules/TabCapture.js',
+		'modules/ParkTabRefreshQueue.js',
 		'modules/TabObserver.js',
 		'modules/TabParkController.js',
 		'modules/ScreenshotController.js',

@@ -344,7 +344,7 @@ function start() {
 					if (tabs[i].url.indexOf(parkUrl) == 0) {
 						if (tabs[i].url.startsWith(parkUrl))
 							if (tabs[i].favIconUrl === null || tabs[i].favIconUrl == '') {
-								chrome.tabs.reload(tabs[i].id).catch(console.error);
+								ParkTabRefreshQueue.add(tabs[i].id);
 							}
 					}
 
